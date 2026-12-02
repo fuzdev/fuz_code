@@ -1,14 +1,14 @@
 import type { Gen } from '@fuzdev/gro';
-import { readFileSync } from 'node:fs';
+import { fs } from '@fuzdev/gro/fs.ts';
 
 const theme_css_path = 'src/lib/theme_highlight.css';
 
 /** @nodocs */
 export const gen: Gen = {
 	inputs: { files: [theme_css_path] },
-	generate: ({ origin_path }) => {
+	generate: async ({ origin_path }) => {
 		// Read the theme_highlight.css file
-		let css_content = readFileSync(theme_css_path, 'utf-8');
+		let css_content = await fs.project.read_text(theme_css_path);
 
 		// Strip CSS comments to avoid false positives
 		css_content = css_content.replace(/\/\*[\s\S]*?\*\//g, '');

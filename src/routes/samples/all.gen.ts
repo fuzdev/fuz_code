@@ -1,18 +1,15 @@
 import type { Gen } from '@fuzdev/gro';
-import { readFileSync } from 'node:fs';
 import { fs } from '@fuzdev/gro/fs.ts';
-import { create_fs_paths } from '@fuzdev/gro/fs_paths.ts';
-import { cwd } from '@fuzdev/gro/cwd.ts';
-import { env } from '@fuzdev/gro/env.ts';
-import { basename } from 'node:path';
+import { fs_search } from '@fuzdev/gro/fs_search.ts';
+import { posix_basename } from '@fuzdev/fuz_util/path.ts';
 
 import { sample_langs } from '#lib/code_sample.ts';
 
 /** @nodocs */
 export const gen: Gen = async ({ origin_path }) => {
 	// Discover all sample files dynamically
-	const fs_paths = create_fs_paths(fs, { cwd: cwd(), home: env.get('HOME') });
-	const sample_files = await fs_paths.search_path('src/test/fixtures/samples', {
+	const samples_dir = fs.project.dir('src/test/fixtures/samples').readonly();
+	const sample_files = await fs_search(samples_dir, {
 		file_filter: (path) => /sample_[^/]+\.(ts|rs|css|html|json|svelte|md|sh)$/.test(path)
 	});
 
@@ -21,12 +18,12 @@ export const gen: Gen = async ({ origin_path }) => {
 
 	for (const file of sample_files) {
 		// Parse filename: sample_complex.ts → {variant: 'complex', lang: 'ts'}
-		const filename = basename(file.id);
+		const filename = posix_basename(file.path);
 		const match = /sample_([^.]+)\.(.+)$/.exec(filename);
 		if (!match) continue;
 
 		const [, variant, lang] = match;
-		const content = readFileSync(file.id, 'utf-8');
+		const content = await samples_dir.read_text(file.path);
 
 		samples.push({
 			key: `${lang}_${variant}`,
