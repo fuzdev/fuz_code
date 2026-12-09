@@ -1,0 +1,1 @@
+export{t as component}from"../chunks/Bi1sC_LW.js";
