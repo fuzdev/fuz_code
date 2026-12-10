@@ -1,5 +1,15 @@
 # @fuzdev/fuz_code
 
+## 0.62.0
+
+### Minor Changes
+
+- Update dependencies (BREAKING CHANGES) ([aadd529](https://github.com/fuzdev/fuz_code/commit/aadd529))
+  
+  Breaking dependency changes:
+  - @fuzdev/fuz_util: 0.83.0 → 0.87.0 (minor)
+  - @fuzdev/fuz_css: 0.83.0 → 0.85.0 (minor)
+
 ## 0.61.0
 
 ### Minor Changes
