@@ -1,10 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { fs } from '@fuzdev/gro/fs.ts';
-import { create_fs_paths } from '@fuzdev/gro/fs_paths.ts';
-import { cwd } from '@fuzdev/gro/cwd.ts';
-import { env } from '@fuzdev/gro/env.ts';
+import { fs_search } from '@fuzdev/gro/fs_search.ts';
 import { diff_lines, diff_hunks, format_diff } from '@fuzdev/fuz_util/diff.ts';
-import { basename, dirname, join, relative } from 'node:path';
+import { posix_basename, posix_dirname, posix_join } from '@fuzdev/fuz_util/path.ts';
 import { syntax_styler_global } from '#lib/syntax_styler_global.ts';
 import { syntax_events_to_tokens } from '#lib/lexer.ts';
 import { render_diff_unified_html, render_diff_split_html } from '#lib/diff_html.ts';
@@ -26,27 +23,29 @@ export interface GeneratedOutput {
  * Discover all sample files in src/test/fixtures/samples
  */
 export const discover_samples = async (): Promise<Array<SampleSpec>> => {
-	const fs_paths = create_fs_paths(fs, { cwd: cwd(), home: env.get('HOME') });
-	const sample_files = await fs_paths.search_path('src/test/fixtures/samples', {
+	const samples_dir = 'src/test/fixtures/samples';
+	const sample_files = await fs_search(fs.project, {
+		path: samples_dir,
 		file_filter: (path) => /sample_[^/]+\.(ts|rs|css|html|json|svelte|md|sh)$/.test(path)
 	});
 
 	const samples: Array<SampleSpec> = [];
 
 	for (const file of sample_files) {
-		const filename = basename(file.id);
+		const filename = posix_basename(file.path);
 		const match = /sample_([^.]+)\.(.+)$/.exec(filename);
 		if (!match) continue;
 
 		const variant = match[1]!;
 		const lang = match[2]!;
-		const content = readFileSync(file.id, 'utf-8');
+		const filepath = `${samples_dir}/${file.path}`;
+		const content = await fs.project.read_text(filepath);
 
 		samples.push({
 			lang,
 			variant,
 			content,
-			filepath: relative(process.cwd(), file.id)
+			filepath
 		});
 	}
 
@@ -61,7 +60,7 @@ export const get_fixture_path = (
 	variant: string,
 	ext: 'json' | 'txt' | 'html'
 ): string => {
-	return join('src/test/fixtures/generated', lang, `${lang}_${variant}.${ext}`);
+	return posix_join('src/test/fixtures/generated', lang, `${lang}_${variant}.${ext}`);
 };
 
 /**
@@ -108,16 +107,17 @@ export interface DiffCaseSpec {
  * Throws on unpaired, duplicated, or extension-mismatched cases.
  */
 export const discover_diff_cases = async (): Promise<Array<DiffCaseSpec>> => {
-	const fs_paths = create_fs_paths(fs, { cwd: cwd(), home: env.get('HOME') });
-	const files = await fs_paths.search_path('src/test/fixtures/diff', {
+	const diff_dir = 'src/test/fixtures/diff';
+	const files = await fs_search(fs.project, {
+		path: diff_dir,
 		file_filter: (path) => /\/[ab]\.[^./]+$/.test(path)
 	});
 
 	const by_case: Map<string, { a?: string; b?: string; a_ext?: string; b_ext?: string }> =
 		new Map();
 	for (const file of files) {
-		const name = basename(dirname(file.id));
-		const filename = basename(file.id);
+		const name = posix_basename(posix_dirname(file.path));
+		const filename = posix_basename(file.path);
 		const side = filename[0] as 'a' | 'b';
 		const ext = filename.slice(2);
 		let entry = by_case.get(name);
@@ -131,7 +131,7 @@ export const discover_diff_cases = async (): Promise<Array<DiffCaseSpec>> => {
 				`Diff case "${name}" has multiple ${side} files: ${side}.${entry[ext_key]} and ${side}.${ext}`
 			);
 		}
-		entry[side] = readFileSync(file.id, 'utf-8');
+		entry[side] = await fs.project.read_text(`${diff_dir}/${file.path}`);
 		entry[ext_key] = ext;
 	}
 
@@ -154,7 +154,7 @@ export const discover_diff_cases = async (): Promise<Array<DiffCaseSpec>> => {
  * Get the generated fixture path for a diff case.
  */
 export const get_diff_fixture_path = (name: string, ext: 'html' | 'split.html' | 'txt'): string =>
-	join('src/test/fixtures/generated/diff', `${name}.${ext}`);
+	posix_join('src/test/fixtures/generated/diff', `${name}.${ext}`);
 
 export interface DiffGeneratedOutput {
 	spec: DiffCaseSpec;
