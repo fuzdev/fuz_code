@@ -55,6 +55,9 @@ single-pass lexer per language rather than the
 TextMate grammars require. Shiki targets build-time use and supports far more
 languages and themes.
 
+fuz_code is part of the [Fuz stack](https://www.fuz.dev/stack)
+([intro post](https://www.fuz.dev/blog/1-fuz-is-a-free-software-stack-for-human-agency), [@fuzdev](https://github.com/fuzdev)).
+
 ## Usage
 
 ```bash
