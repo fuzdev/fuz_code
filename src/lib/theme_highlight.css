@@ -6,7 +6,7 @@
 ::highlight(token_cdata),
 .token_punctuation,
 ::highlight(token_punctuation) {
-	color: var(--text_50);
+	color: var(--text_60);
 }
 
 .token_tag,
@@ -31,7 +31,7 @@
 ::highlight(token_heading_punctuation),
 .token_tag_punctuation,
 ::highlight(token_tag_punctuation) {
-	color: var(--palette_a_50);
+	color: var(--palette_a_60);
 }
 
 .token_comment,
@@ -44,7 +44,7 @@
 ::highlight(token_blockquote),
 .token_blockquote_punctuation,
 ::highlight(token_blockquote_punctuation) {
-	color: var(--palette_b_50);
+	color: var(--palette_b_60);
 }
 
 .token_builtin,
@@ -53,7 +53,7 @@
 ::highlight(token_class_name),
 .token_number,
 ::highlight(token_number) {
-	color: var(--palette_j_50);
+	color: var(--palette_j_60);
 }
 
 .token_attr_value,
@@ -68,13 +68,13 @@
 ::highlight(token_inline_code),
 .token_code_punctuation,
 ::highlight(token_code_punctuation) {
-	color: var(--palette_h_50);
+	color: var(--palette_h_60);
 }
 
 /* attr_equals must be after attr_value */
 .token_attr_equals,
 ::highlight(token_attr_equals) {
-	color: var(--text_50);
+	color: var(--text_60);
 }
 
 .token_selector,
@@ -87,12 +87,12 @@
 ::highlight(token_important),
 .token_variable,
 ::highlight(token_variable) {
-	color: var(--palette_e_50);
+	color: var(--palette_e_60);
 }
 
 .token_atrule,
 ::highlight(token_atrule) {
-	color: var(--palette_f_50);
+	color: var(--palette_f_60);
 }
 
 .token_attr_name,
@@ -109,7 +109,7 @@
 ::highlight(token_link_text),
 .token_link_punctuation,
 ::highlight(token_link_punctuation) {
-	color: var(--palette_i_50);
+	color: var(--palette_i_60);
 }
 
 .token_special_keyword,
@@ -118,14 +118,14 @@
 ::highlight(token_namespace),
 .token_rule,
 ::highlight(token_rule) {
-	color: var(--palette_g_50);
+	color: var(--palette_g_60);
 }
 
 .token_at_keyword,
 ::highlight(token_at_keyword),
 .token_url,
 ::highlight(token_url) {
-	color: var(--palette_d_50);
+	color: var(--palette_d_60);
 }
 
 .token_url,

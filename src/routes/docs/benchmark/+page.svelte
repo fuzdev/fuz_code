@@ -89,11 +89,11 @@
 		return `${ratio < 1 && text !== '1.00' ? '−' : ''}${text}x`;
 	};
 	const ratio_color = (ratio: number): string => {
-		if (ratio < 0.5) return 'var(--palette_c_50)';
-		if (ratio < 1) return 'var(--palette_h_50)';
-		if (ratio < 2) return 'var(--palette_e_50)';
-		if (ratio < 5) return 'var(--palette_b_50)';
-		return 'var(--palette_j_50)';
+		if (ratio < 0.5) return 'var(--palette_c_60)';
+		if (ratio < 1) return 'var(--palette_h_60)';
+		if (ratio < 2) return 'var(--palette_e_60)';
+		if (ratio < 5) return 'var(--palette_b_60)';
+		return 'var(--palette_j_60)';
 	};
 </script>
 

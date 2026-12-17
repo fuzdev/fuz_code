@@ -638,21 +638,22 @@ font-weight/font-style — use `Code.svelte` for production.
 
 ## Color variables
 
-The themes reference fuz_css's palette at the `50` stop (`--palette_c_50` is
-unused):
+The themes reference fuz_css's palette at the `60` stop, the text-safe one
+that holds AA contrast on the page in light themes as well as dark, where
+`50` falls short (`--palette_c_60` is unused):
 
-- `--text_50` - punctuation, doctype, cdata, processing instructions,
+- `--text_60` - punctuation, doctype, cdata, processing instructions,
   attribute `=`
-- `--palette_a_50` - keywords, tags, constants, symbols, booleans, null,
+- `--palette_a_60` - keywords, tags, constants, symbols, booleans, null,
   headings
-- `--palette_b_50` - comments, char literals, blockquotes, inserted
-- `--palette_d_50` - at-keywords, urls
-- `--palette_e_50` - selectors, functions, regex, variables, important
-- `--palette_f_50` - atrules
-- `--palette_g_50` - special keywords, namespaces, rules
-- `--palette_h_50` - strings, attribute values, inline code
-- `--palette_i_50` - attribute names, properties, decorators, link text
-- `--palette_j_50` - builtins, class names, numbers
+- `--palette_b_60` - comments, char literals, blockquotes, inserted
+- `--palette_d_60` - at-keywords, urls
+- `--palette_e_60` - selectors, functions, regex, variables, important
+- `--palette_f_60` - atrules
+- `--palette_g_60` - special keywords, namespaces, rules
+- `--palette_h_60` - strings, attribute values, inline code
+- `--palette_i_60` - attribute names, properties, decorators, link text
+- `--palette_j_60` - builtins, class names, numbers
 
 Rust's extra token types alias onto existing ones (`lifetime`→`symbol`,
 `macro`→`function`, `attribute`→`attr_name`, `doc_comment`→`comment`), so

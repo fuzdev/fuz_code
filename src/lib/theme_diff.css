@@ -125,7 +125,7 @@ ins.diff_cell {
 	user-select: none;
 	white-space: pre;
 	padding-inline: var(--space_xs);
-	color: var(--text_50);
+	color: var(--text_60);
 }
 
 /* intra-line emphasis — marks wrap text runs inside token spans */
@@ -140,7 +140,7 @@ ins.diff_cell {
 }
 
 .diff_skip {
-	color: var(--text_50);
+	color: var(--text_60);
 	padding-inline: var(--space_xs);
 }
 

@@ -3,10 +3,12 @@
 CSS variables for the fuz_code themes when not using fuz_css.
 Import this alongside theme.css or theme_highlight.css.
 
-Values are sRGB snapshots of fuz_css's derived OKLCH palette at stop 50
-(`--palette_X_50`) and the neutral text scale (`--text_50`), per scheme,
-plus the positive and negative intent stops that theme_diff.css tints
-diff rows with and the accent stop it highlights rows with.
+Values are sRGB snapshots of fuz_css's derived OKLCH palette at stop 60
+(`--palette_X_60`) and the neutral text scale (`--text_60`), per scheme -
+the text-safe stop, which holds AA contrast on the page - plus the stops
+theme_diff.css reads: `--text_50` for the expand rows' tint, the positive
+and negative intent stops it tints diff rows with, and the accent stop it
+highlights rows with.
 
 TODO: hand-snapshotted from fuz_css's evaluators, regenerate when fuz_css's palette changes.
 
@@ -14,16 +16,17 @@ TODO: hand-snapshotted from fuz_css's evaluators, regenerate when fuz_css's pale
 
 :root {
 	--text_50: light-dark(#8e8075, #8b7c71);
-	--palette_a_50: light-dark(#4c82b9, #548eca);
-	--palette_b_50: light-dark(#568e56, #5f9b5f);
-	--palette_c_50: light-dark(#b3655a, #c36f63);
-	--palette_d_50: light-dark(#8471b4, #907cc5);
-	--palette_e_50: light-dark(#8f7e2d, #9c8a32);
-	--palette_f_50: light-dark(#98775c, #a68266);
-	--palette_g_50: light-dark(#af637e, #bf6d8a);
-	--palette_h_50: light-dark(#b1684d, #c17255);
-	--palette_i_50: light-dark(#008ea0, #059cae);
-	--palette_j_50: light-dark(#189281, #1e9f8d);
+	--text_60: light-dark(#74675c, #a29388);
+	--palette_a_60: light-dark(#3b6793, #6ca5df);
+	--palette_b_60: light-dark(#437143, #77b176);
+	--palette_c_60: light-dark(#8f5047, #da877a);
+	--palette_d_60: light-dark(#685990, #a693da);
+	--palette_e_60: light-dark(#716421, #b1a14f);
+	--palette_f_60: light-dark(#785e48, #bc987c);
+	--palette_g_60: light-dark(#8b4e64, #d584a0);
+	--palette_h_60: light-dark(#8d523c, #d88a6d);
+	--palette_i_60: light-dark(#00717f, #3eb2c4);
+	--palette_j_60: light-dark(#117466, #46b5a3);
 	--positive_05: light-dark(#e9f5e8, #142114);
 	--positive_20: light-dark(#b4d9b3, #2d4e2d);
 	--negative_05: light-dark(#ffece9, #2b1714);
