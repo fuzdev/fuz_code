@@ -21,60 +21,75 @@ import {
 	type RenderDiffOptions
 } from './diff_html.ts';
 
-/**
- * Options for `svelte_preprocess_fuz_code`.
- */
 export interface PreprocessFuzCodeOptions {
-	/** File patterns to exclude. */
+	/** Files to leave alone, by filename. A string matches any part of it. */
 	exclude?: Array<string | RegExp>;
 
-	/** Custom `SyntaxStyler` instance. @default syntax_styler_global */
+	/**
+	 * Custom `SyntaxStyler` instance.
+	 *
+	 * @default syntax_styler_global
+	 */
 	syntax_styler?: SyntaxStyler;
 
-	/** Enable in-memory caching. @default true */
+	/**
+	 * Whether to reuse the HTML of repeated content, kept in memory for as long as
+	 * the preprocessor.
+	 *
+	 * @default true
+	 */
 	cache?: boolean;
 
 	/**
-	 * Import sources that resolve to the `Code` component.
-	 * Used to verify that `<Code>` in templates actually refers to `Code.svelte`.
+	 * The import paths of the `Code` component, matched exactly. A tag counts as
+	 * `Code` when its name was imported from one of them, whatever the name.
 	 *
 	 * @default ['@fuzdev/fuz_code/Code.svelte']
 	 */
 	code_imports?: Array<string>;
 
 	/**
-	 * Import sources that resolve to the `CodeDiff` component, verified the
-	 * same way.
+	 * The import paths of the `CodeDiff` component, matched as `code_imports` are.
 	 *
 	 * @default ['@fuzdev/fuz_code/CodeDiff.svelte']
 	 */
 	code_diff_imports?: Array<string>;
 
 	/**
-	 * How to handle errors.
-	 * @default 'throw' in CI, 'log' otherwise
+	 * What to do when styling a usage throws: `'throw'`, or `'log'` to log the
+	 * error and leave the usage to runtime. A file that Svelte can't parse throws
+	 * either way.
+	 *
+	 * @default `'throw'` when the environment variable `CI` is `'true'`, else `'log'`
 	 */
 	on_error?: 'log' | 'throw';
 }
 
 /**
- * Svelte preprocessor that compiles static `Code` and `CodeDiff` component
- * content at build time, replacing runtime syntax styling and diffing with
- * pre-rendered HTML.
+ * Svelte preprocessor that renders static `Code` and `CodeDiff` usages to HTML
+ * at build time, so they do no styling or diffing at runtime. Every other usage
+ * is left as it is.
  *
- * A `Code` usage is static when its `content` is a string known at build
- * time, or a ternary chain of them. A `CodeDiff` usage is static when `a`
- * and `b` are such strings and every prop that shapes the rows
- * (`context_lines`, `elide`, `intraline`, `line_numbers`, `max_cost`) is
- * absent or a literal. Its `split` may be any expression: a dynamic one
- * gets both views pre-rendered behind the expression, so toggling views
- * stays static. Usages with spreads, a custom `syntax_styler`, or a
- * non-static or unregistered `lang` are left to runtime, as are `CodeDiff`
- * usages with a `highlight` or `elide="expand"`, whose expand controls
- * render rows from the component's diff.
+ * A static string is a literal, a top-level `const` holding one, or a
+ * concatenation or template of those. A usage is static when `lang` is absent or
+ * a static string naming a registered language, there's no spread and no
+ * `syntax_styler`, and:
  *
- * @param options - `PreprocessFuzCodeOptions` configuration
- * @returns a Svelte preprocessor group
+ * - for `Code`, `content` is a static string or a ternary chain of up to 10 of them
+ * - for `CodeDiff`, `a` and `b` are static strings, `context_lines`, `elide`,
+ *   `intraline`, `line_numbers`, and `max_cost` are absent or literals, `elide`
+ *   isn't `'expand'`, and there's no `highlight`
+ *
+ * The `split` of a `CodeDiff` can be any expression. When it isn't a literal,
+ * both views are rendered and the expression picks one.
+ *
+ * In a ternary chain, a condition loses its parentheses, so
+ * `(a ? b : c) ? 'x' : 'y'` compiles to something else. Give such a condition a
+ * variable of its own.
+ *
+ * Names aren't scoped. In a block that binds the name of a top-level `const`, as
+ * in `{#each codes as code}`, a usage compiles to the `const`'s value. Give the
+ * two different names.
  *
  * @example
  * ```ts
@@ -182,8 +197,8 @@ interface FindUsagesOptions {
 }
 
 /**
- * Attempts to style content, using the cache if available.
- * Returns the styled HTML, or `null` on error.
+ * Returns the styled HTML of `text`, from the cache if it's there, or `null`
+ * when styling threw and `on_error` is `'log'`.
  */
 const try_stylize = (
 	text: string,
@@ -206,8 +221,8 @@ const try_stylize = (
 };
 
 /**
- * Attempts to render a diff view, using the cache if available.
- * Returns the rows' HTML, or `null` on error.
+ * Returns the HTML of a diff's rows, from the cache if it's there, or `null`
+ * when rendering threw and `on_error` is `'log'`.
  */
 const try_render_diff = (
 	a: string,
@@ -336,10 +351,9 @@ const transform_code_usage = (
 /**
  * Builds the transformations for one `CodeDiff` usage with static `a` and
  * `b` props: `a` becomes `dangerous_raw_html` and `b` is removed. Every prop
- * that shapes the rows has to be statically known, since the rows are
- * rendered here; the props left in place are ones the component ignores
- * once it has `dangerous_raw_html`. Pushes nothing when the usage has to
- * stay runtime.
+ * that shapes the rows, apart from `split`, has to be statically known, since
+ * the rows are rendered here. Those props stay on the usage, where they no
+ * longer change the rows. Pushes nothing when the usage has to stay runtime.
  */
 const transform_code_diff_usage = (
 	node: AST.Component,

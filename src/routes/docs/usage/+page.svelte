@@ -85,9 +85,8 @@ export default defineConfig({
 });`}
 		/>
 		<p>
-			A <code>content</code> that is statically known (a string, a module-level constant, or a
-			ternary of those) is replaced with pre-rendered HTML. Anything else is left for runtime
-			styling.
+			A <code>content</code> that is statically known (a string, a top-level constant, or a ternary
+			of those) is replaced with pre-rendered HTML. Anything else is left for runtime styling.
 		</p>
 		<p>
 			A <DeclarationLink name="CodeDiff" /> is pre-rendered when its <code>a</code> and

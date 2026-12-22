@@ -1,3 +1,10 @@
+<!--
+@component
+Renders source code in a `<code>` element, styled with syntax classes. Import `theme.css`
+to color them, and `theme_variables.css` too when the page doesn't use fuz_css. Remaining
+props go on the `<code>`.
+-->
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { DEV } from 'esm-env';
@@ -26,21 +33,17 @@
 			| {
 					content?: undefined;
 					/**
-					 * Pre-styled HTML from the `svelte_preprocess_fuz_code` preprocessor.
-					 * When provided, skips runtime syntax styling entirely.
-					 *
-					 * Named `dangerous_raw_html` to signal that it bypasses sanitization,
-					 * matching the `{@html}` pattern already used by this component.
+					 * Pre-styled HTML to render as is, in place of styling `content`. The
+					 * `svelte_preprocess_fuz_code` preprocessor generates it. Nothing
+					 * sanitizes it.
 					 */
 					dangerous_raw_html: string;
 			  }
 		) & {
 			/**
-			 * Language identifier (e.g. 'ts', 'css', 'html', 'json', 'svelte', 'md').
-			 * Selects the registered lexer and sets the `data-lang` attribute. `null`
-			 * or an unregistered id disables styling (content renders as plain text,
-			 * and an unregistered id logs an error in DEV); `undefined` falls back to
-			 * the default ('svelte').
+			 * The id or alias of a language registered in `syntax_styler`, such as
+			 * `'ts'`, also set as the `data-lang` attribute. `null` renders `content` as
+			 * plain text, and so does an unregistered id, which logs an error in DEV.
 			 *
 			 * @default 'svelte'
 			 */
@@ -53,9 +56,7 @@
 			inline?: boolean;
 			/**
 			 * Whether to wrap long lines in block code (`white-space: pre-wrap`
-			 * instead of `pre`). Wraps at whitespace, and fuz_css's `overflow-wrap: break-word`
-			 * breaks a long unbroken token (URL, hash) only when it would overflow
-			 * the line. Ignored for inline code.
+			 * instead of `pre`). Ignored for inline code.
 			 *
 			 * @default false
 			 */
@@ -75,7 +76,8 @@
 			syntax_styler?: SyntaxStyler;
 			/**
 			 * Optional snippet to customize how the styled markup is rendered.
-			 * Receives the generated HTML string as a parameter.
+			 * Receives the generated HTML string as a parameter. It isn't used when
+			 * `content` renders as plain text (see `lang`).
 			 */
 			children?: Snippet<[markup: string]>;
 		} = $props();

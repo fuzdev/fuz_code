@@ -1,16 +1,14 @@
 <script lang="ts" module>
 	/**
 	 * Where the first diff row in view sat before a new source re-rendered
-	 * the rows, so the same line can go back there: by its `b` number, or
-	 * its `a` number for a removed row — line numbers, which mean the same
-	 * in any source of the same diff, unlike the rows.
+	 * the rows, so the same line can go back there. The row is known by its `b`
+	 * line number, or its `a` number when it's a removed row, since line numbers
+	 * mean the same in any source of the same diff.
 	 */
 	interface DiffScrollAnchor {
 		side: 'a' | 'b';
 		line: number;
-		/**
-		 * The row's top in viewport coordinates when captured.
-		 */
+		/** The row's top in viewport coordinates when captured. */
 		top: number;
 	}
 
@@ -22,8 +20,8 @@
 	/**
 	 * Returns the element scrolling `root` vertically: `root` itself or its
 	 * nearest ancestor whose `overflow-y` scrolls and whose content overflows
-	 * it (a wrapper that only scrolls sideways computes `overflow-y: auto`
-	 * too), else the document's.
+	 * it, else the document's. The `overflow-y` alone doesn't tell, since
+	 * `theme_diff.css` sets `overflow: auto` on every diff.
 	 */
 	const find_scroll_container = (root: Element): Element => {
 		for (let node: Element | null = root; node; node = node.parentElement) {
@@ -39,9 +37,7 @@
 		return document.scrollingElement ?? document.documentElement;
 	};
 
-	/**
-	 * The part of the viewport `container` shows, in viewport coordinates.
-	 */
+	/** The part of the viewport `container` shows, in viewport coordinates. */
 	const view_of = (container: Element): Box => {
 		const viewport = { top: 0, bottom: window.innerHeight };
 		if (container === document.scrollingElement || container === document.documentElement) {
@@ -57,12 +53,11 @@
 	const is_row = (el: Element): boolean => el.hasAttribute('data-a') || el.hasAttribute('data-b');
 
 	/**
-	 * Returns the first row among `items` and their descendants in view,
-	 * with its rect: a binary search for the first item reaching into the
-	 * view, then a walk from it, descending into an item that holds rows —
-	 * an open `<details>`, a split view's nested grid — but not a closed
-	 * `<details>`, whose rows have no box. A handful of layout reads, however
-	 * many rows a closed elision hides.
+	 * Returns the first row in view among `items` and their descendants, with
+	 * its rect. To read few layouts, it finds the first item reaching into the
+	 * view by binary search and walks from there. It descends into an item that
+	 * holds rows, such as an open `<details>` or a split view's nested grid, and
+	 * skips a closed `<details>`.
 	 */
 	const find_row_in_view = (
 		items: HTMLCollection,
@@ -88,9 +83,7 @@
 		return null;
 	};
 
-	/**
-	 * Captures the first diff row in view under `root`, `null` when none is.
-	 */
+	/** Captures the first diff row in view under `root`, `null` when none is. */
 	const capture_diff_scroll_anchor = (root: Element): DiffScrollAnchor | null => {
 		const container = find_scroll_container(root);
 		const found = find_row_in_view(root.children, view_of(container));
@@ -104,12 +97,11 @@
 	};
 
 	/**
-	 * Scrolls the element scrolling `root` so the row of `anchor`'s line
-	 * under it sits where it sat when captured — instantly, whatever the
-	 * page's `scroll-behavior`, since it corrects a jump rather than moving
-	 * the reader. The scroller is found again here, not kept from the
-	 * capture: the new rows can make `root` overflow where the old ones
-	 * didn't. Does nothing when no rendered row with a box has the line.
+	 * Scrolls so the row of `anchor`'s line under `root` sits where it sat when
+	 * captured, instantly, since it corrects a jump rather than moving the
+	 * reader. The scroller is found again here, not kept from the capture: the
+	 * new rows can make `root` overflow where the old ones didn't. Does nothing
+	 * when no rendered row with a box has the line.
 	 *
 	 * @mutates root - scrolls it or an ancestor, or the document
 	 */
@@ -123,6 +115,16 @@
 		}
 	};
 </script>
+
+<!--
+@component
+Renders a syntax-highlighted diff of two versions of a text, unified or side by side (`split`).
+Pass one of `a` and `b`, a prepared `source`, a patch's `hunks`, or `dangerous_raw_html`. Import
+`theme_diff.css` alongside `theme.css`, and `theme_variables.css` too when the page doesn't use
+fuz_css. Remaining props go on the wrapper `<div>`.
+
+The exported `scroll_to_line` scrolls to a line, through `bind:this`.
+-->
 
 <script lang="ts">
 	import { tick, untrack, type Snippet } from 'svelte';
@@ -192,16 +194,14 @@
 					a?: undefined;
 					b?: undefined;
 					/**
-					 * Prepared rows: a `DiffModel` from `create_diff_model` (two
-					 * `DiffSide`s and their lines, for sides reused across diffs or
-					 * lines supplied by the caller), a `DiffPatchSource` from
-					 * `create_diff_patch_source` (to cache it, or to handle malformed
-					 * hunks yourself rather than have `hunks` throw), or any other
-					 * `DiffRowSource`. It was lexed when created, so `lang`,
-					 * `syntax_styler`, `max_cost`, `a_line_count`, `b_line_count`,
-					 * and `patch_context` don't apply. Swapping a patch source (one
-					 * with a `hunks` field) for a full source of the same diff
-					 * upgrades the view in place, as `hunks` does.
+					 * A prepared diff: a `DiffModel` from `create_diff_model`, to reuse
+					 * lexed sides or supply the diff's lines, a `DiffPatchSource` from
+					 * `create_diff_patch_source`, to handle malformed hunks yourself, or
+					 * any other `DiffRowSource`. The props that say how to make a diff
+					 * don't apply to it: `lang`, `syntax_styler`, `max_cost`,
+					 * `a_line_count`, `b_line_count`, and `patch_context`. Replacing a
+					 * patch source (one with `hunks`) with a full one upgrades the view in
+					 * place, as `hunks` describes.
 					 */
 					source: DiffRowSource;
 					hunks?: undefined;
@@ -212,18 +212,16 @@
 					b?: undefined;
 					source?: undefined;
 					/**
-					 * A patch's hunks, without either text — one file's, as
-					 * `@fuzdev/fuz_util/diff.ts` parses them from `git diff` output —
-					 * rendered through `create_diff_patch_source`: highlighted
-					 * approximately, each run of hunks lexed on its own, with a count
-					 * row for the unchanged lines the patch lacks, which has no expand
-					 * controls since there are no rows to reveal (context the patch
-					 * holds past `context_lines` still expands). Swapping it for a
-					 * `source`, or `a` and `b`, of the same diff upgrades the view in
-					 * place: the same `expanded` and `highlight`, and the first row in
-					 * view stays where it was. Only that swap anchors the scroll: other
-					 * changes of source (an edit to `b`, another file's hunks) render
-					 * as a new diff would.
+					 * The hunks of one file's patch, for a diff without either text, as
+					 * `diff_hunks_parse` of `@fuzdev/fuz_util/diff.ts` reads them from
+					 * `git diff` output. Malformed hunks throw. Highlighting is
+					 * approximate, and the lines the patch lacks show as a count that
+					 * can't be expanded (see `DiffPatchSource`).
+					 *
+					 * Replacing the hunks with the `source`, or the `a` and `b`, of the
+					 * same diff upgrades the view in place: `expanded` and `highlight`
+					 * still apply, and the first row in view stays where it was. No
+					 * other change of source restores the scroll position.
 					 */
 					hunks: ReadonlyArray<DiffHunk>;
 					dangerous_raw_html?: undefined;
@@ -234,23 +232,20 @@
 					source?: undefined;
 					hunks?: undefined;
 					/**
-					 * Pre-rendered diff rows from the `svelte_preprocess_fuz_code`
-					 * preprocessor, in the form `split` selects. When provided, skips
-					 * runtime diffing and syntax styling entirely.
-					 *
-					 * Named `dangerous_raw_html` to signal that it bypasses sanitization,
-					 * matching the `{@html}` pattern used by `Code.svelte`.
+					 * Pre-rendered diff rows to show as is, in place of diffing and
+					 * styling. They have to be in the form `split` selects. The
+					 * `svelte_preprocess_fuz_code` preprocessor generates them. Nothing
+					 * sanitizes them.
 					 */
 					dangerous_raw_html: string;
 			  }
 		) & {
 			/**
-			 * Language identifier for syntax styling. `null` or an unregistered id
-			 * disables styling (rows render as plain text with the diff chrome, and
-			 * an unregistered id logs an error in DEV); `undefined` falls back to
-			 * the default ('svelte'). With `source`, the `data-lang` attribute takes
-			 * the source's language instead (a `DiffModel`'s `b` side's), absent
-			 * when it has none. With `hunks`, it lexes the snippets.
+			 * The id or alias of a language registered in `syntax_styler`, such as
+			 * `'ts'`, also set as the `data-lang` attribute. `null` renders the lines as
+			 * plain text, and so does an unregistered id, which logs an error in DEV.
+			 * With `source`, `data-lang` is the source's own language instead, a
+			 * `DiffModel`'s being its `b` side's.
 			 *
 			 * @default 'svelte'
 			 */
@@ -269,10 +264,10 @@
 			 */
 			context_lines?: number;
 			/**
-			 * How elided unchanged regions render — see `RenderDiffOptions.elide`.
-			 * With `'expand'`, each region is a count row whose controls reveal
-			 * its lines (`expand_step` at a time, or all), rendering only the
-			 * rows they reveal; what's revealed is `expanded`.
+			 * How the unchanged regions outside the hunks render — see
+			 * `RenderDiffModelOptions.elide`. With `'expand'`, each region is a count
+			 * row whose controls reveal its lines, `expand_step` at a time or all at
+			 * once, by adding them to `expanded`.
 			 *
 			 * @default 'details'
 			 */
@@ -289,29 +284,28 @@
 			 * @default true
 			 */
 			line_numbers?: boolean;
-			/**
-			 * Cost cap for the line diff — see `RenderDiffOptions.max_cost`.
-			 */
+			/** With `a` and `b`, the cost cap of the line diff — see `DiffModelOptions.max_cost`. */
 			max_cost?: number;
 			/**
-			 * With `hunks`, how many lines the original text has, when known —
-			 * see `DiffPatchSourceOptions.a_line_count`. Ignored otherwise, so it
-			 * can stay set when the full diff replaces the hunks. A count the
-			 * hunks contradict (one meant for the previous hunks, say, while new
-			 * ones arrive) is treated as unknown, with an error logged in DEV.
+			 * With `hunks`, how many lines the original text has, when known, to
+			 * count the unchanged lines after the last hunk — see
+			 * `DiffPatchSourceOptions.a_line_count`. Ignored without `hunks`, so it
+			 * can stay set when the full diff replaces them.
+			 *
+			 * When the hunks contradict this, `b_line_count`, or `patch_context`, as
+			 * a value left over from other hunks may, all three are dropped, with an
+			 * error logged in DEV.
 			 */
 			a_line_count?: number | null;
 			/**
-			 * With `hunks`, how many lines the updated text has, when known — it
-			 * counts the unchanged lines after the last hunk, rendered as
-			 * `unchanged lines` without a number otherwise. As `a_line_count`.
+			 * With `hunks`, how many lines the updated text has, when known. It does
+			 * what `a_line_count` does, and either one is enough.
 			 */
 			b_line_count?: number | null;
 			/**
-			 * With `hunks`, the context the patch was made with (`git diff -U3`
-			 * is `3`), which proves where a file ends when its last change is
-			 * near the end — see `DiffPatchSourceOptions.patch_context`.
-			 * Ignored without `hunks`.
+			 * With `hunks`, the context the patch was made with, such as `3` for
+			 * `git diff -U3`. It tells when no lines follow the last hunk — see
+			 * `DiffPatchSourceOptions.patch_context`. Ignored without `hunks`.
 			 */
 			patch_context?: number | null;
 			/**
@@ -322,12 +316,11 @@
 			highlight?: Array<DiffLineRange>;
 			/**
 			 * With `elide: 'expand'`, the unchanged lines shown as rows: `b` line
-			 * ranges (see `DiffExpandedRange`). Internal state unless bound —
-			 * `bind:expanded` lets a consumer persist and restore it. An expansion
-			 * writes it normalized and clamped to the current diff's elided
-			 * regions; a value set from outside renders clamped and stays as set,
-			 * so a new source of the same diff (or one holding more of its lines)
-			 * shows the same lines.
+			 * ranges (see `DiffExpandedRange`). Bind it to persist and restore what's
+			 * revealed. An expansion writes it normalized and clamped to the current
+			 * diff's elided regions. A value set from outside renders clamped but
+			 * stays as set, so its lines still show when a source holding more of the
+			 * diff replaces this one.
 			 */
 			expanded?: Array<DiffExpandedRange>;
 			/**
@@ -338,9 +331,8 @@
 			 */
 			expand_step?: number;
 			/**
-			 * Whether to wrap long lines in the unified view (`pre-wrap` instead
-			 * of `pre`, breaking a long unbroken token where it would overflow).
-			 * The split view wraps regardless.
+			 * Whether to wrap long lines in the unified view. The split view wraps
+			 * regardless.
 			 *
 			 * @default false
 			 */
@@ -365,9 +357,8 @@
 		} = $props();
 
 	/**
-	 * Whether `source` is a patch's, lacking the rows between its hunks — a
-	 * `DiffPatchSource`, whether `CodeDiff` built it from `hunks` or a
-	 * consumer passed it as `source`.
+	 * Whether `source` is a `DiffPatchSource`, lacking the rows between its
+	 * hunks, whether built here from `hunks` or passed as `source`.
 	 */
 	const is_patch_source = (source: DiffRowSource): source is DiffPatchSource => 'hunks' in source;
 
@@ -420,23 +411,21 @@
 			(side_a && side_b ? create_diff_model(side_a, side_b, { max_cost }) : null)
 	);
 
-	/**
-	 * Adds `range` to `expanded`, normalized and clamped to the current diff.
-	 */
+	/** Adds `range` to `expanded`, normalized and clamped to the current diff. */
 	const reveal = (range: DiffExpandedRange): void => {
 		if (!source) return;
 		expanded = clamp_diff_expanded(source, [...(expanded ?? []), range], context_lines);
 	};
 
 	/**
-	 * Scrolls the row of `line` on `side` into view once pending updates have
-	 * rendered, opening the collapsed `<details>` elision holding it, or with
-	 * `elide: 'expand'` first revealing a window of `expand_step` lines
-	 * centered on it (see `diff_expand_line_range`) and adding it to
-	 * `expanded`. Resolves to `false` when no row has the line — out of range,
-	 * in a region `elide: 'omit'` dropped, or in one whose rows the diff
-	 * doesn't hold, as the lines between `hunks` are: nothing can reveal
-	 * those until the full diff replaces the hunks.
+	 * Scrolls the row of `line` on `side` into view, once pending updates have
+	 * rendered. It opens a collapsed `<details>` holding the row. With
+	 * `elide: 'expand'`, it first reveals a hidden line and the lines around it
+	 * (see `diff_expand_line_range`), adding them to `expanded`.
+	 *
+	 * Resolves to `false` when no row has the line, such as one out of range, one
+	 * that `elide: 'omit'` left out, or one between `hunks`, which can't show until
+	 * the full diff replaces the hunks.
 	 *
 	 * @param side - which version `line` numbers, `'a'` the original
 	 * @param line - 1-based line number
@@ -594,11 +583,11 @@
 	});
 
 	/**
-	 * Reveals what an expand control names, then, when the control had focus,
-	 * moves focus to the same control of what's still hidden, which replaced
-	 * it, or its expand-all control when that's the only one left. When
-	 * nothing of the region stays hidden, focus goes to the nearest other
-	 * count row's control (the next, else the previous), else the root.
+	 * Reveals what an expand control names. When the control had focus, focus
+	 * moves to the same control of what's still hidden, which replaced it, or to
+	 * its expand-all control when that's the only one left. When nothing of the
+	 * region stays hidden, focus goes to a control of the next count row, else of
+	 * the previous one, else to the root.
 	 */
 	const expand_from = async (
 		button: HTMLElement,

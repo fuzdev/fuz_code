@@ -36,6 +36,7 @@ export const gen: Gen = {
 			// Assign the same priority to all tokens in this block
 			if (tokens_in_block.length > 0) {
 				for (const token_name of tokens_in_block) {
+					// a token in several rules keeps its first one's priority
 					if (!Object.hasOwn(highlight_priorities, token_name)) {
 						highlight_priorities[token_name] = priority;
 					}

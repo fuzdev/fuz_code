@@ -5,20 +5,15 @@ import { highlight_priorities } from './highlight_priorities.ts';
 
 export type HighlightMode = 'auto' | 'ranges' | 'html';
 
-/**
- * Checks for CSS Highlights API support.
- */
+/** Whether the CSS Custom Highlight API is available, which it isn't during server rendering. */
 export const supports_css_highlight_api = (): boolean =>
 	!!(globalThis.CSS?.highlights && globalThis.Highlight);
 
 /**
- * How a manager builds ranges for the Highlight API.
- *
- * `StaticRange` is preferred: it's an immutable snapshot the browser does *not*
- * track across DOM mutations. Since highlights are rebuilt wholesale whenever
- * content changes, liveness buys nothing and only costs per-mutation boundary
- * bookkeeping and paint work — the main efficiency (and Safari-stability) lever.
- * Falls back to a live `Range` where `StaticRange` is unavailable.
+ * How a manager builds ranges for the Highlight API. `'static'` is preferred:
+ * unlike a live `Range`, a `StaticRange` isn't updated as the DOM changes, and it
+ * needn't be, since `highlight_from_lexed` replaces every range. `'live'` is the
+ * fallback where `StaticRange` is unavailable or `Highlight.add` rejects one.
  */
 type RangeKind = 'static' | 'live';
 
@@ -52,10 +47,9 @@ const push_range = (
 };
 
 /**
- * Prefixed highlight names (`token_<name>` plus one per alias) per token type,
- * computed once per type instead of once per token — the ranges-path analog of
- * the registry's precomputed `open_tag`. Module-level so managers share it;
- * keyed weakly so custom registries' infos don't leak.
+ * The prefixed highlight names of each token type, `token_<name>` and then one
+ * per alias, shared by every manager. Keyed weakly so a custom registry's infos
+ * don't leak.
  */
 const highlight_names_cache: WeakMap<TokenTypeInfo, Array<string>> = new WeakMap();
 
@@ -70,12 +64,12 @@ const highlight_names_of = (info: TokenTypeInfo): Array<string> => {
 };
 
 /**
- * Manages CSS Custom Highlight API ranges for a single element's text node.
- * Tracks ranges per element and only removes its own ranges when clearing,
- * cooperating with other managers that share the global `CSS.highlights` registry.
+ * Highlights the text of one element with CSS Custom Highlight API ranges, which
+ * `theme_highlight.css` styles. Managers share the global `CSS.highlights`
+ * registry, and each removes only the ranges it added. Call `destroy` when the
+ * element goes away, or its ranges stay in the registry.
  *
- * **Experimental** — limited browser support. Use `Code.svelte` for production
- * block code; this powers the experimental `CodeHighlight` and `CodeTextarea`.
+ * Experimental: use `Code` in production.
  *
  * @example
  * ```ts
@@ -93,6 +87,7 @@ export class HighlightManager {
 
 	#range_kind: RangeKind;
 
+	/** @throws Error if the API isn't available (see `supports_css_highlight_api`) */
 	constructor() {
 		if (!supports_css_highlight_api()) {
 			throw Error('CSS Highlights API not supported');
@@ -102,12 +97,15 @@ export class HighlightManager {
 	}
 
 	/**
-	 * Highlights `element`'s text node from a lexed event stream. Ranges come
-	 * straight from event offsets — no position reconstruction. Clears this
-	 * manager's previous ranges first.
+	 * Highlights `element` from a lex of its text, replacing this manager's
+	 * previous ranges.
 	 *
-	 * A missing text node is a no-op. Offsets past the text node's length are
-	 * clamped (a DOM/source mismatch is the caller's concern, not a throw here).
+	 * The ranges go on the first text node that is a direct child of `element`,
+	 * and its text has to be the text that was lexed. A mismatch isn't reported,
+	 * and offsets past the node's end are clamped.
+	 *
+	 * @throws Error in DEV, if there are tokens and no such text node. Outside DEV
+	 *   that logs an error and highlights nothing.
 	 */
 	highlight_from_lexed(element: Element, lexed: LexedSyntax): void {
 		this.clear_element_ranges();
@@ -158,7 +156,7 @@ export class HighlightManager {
 			let highlight = CSS.highlights.get(name);
 			if (!highlight) {
 				highlight = new Highlight();
-				// priority follows CSS cascade order (higher = later in CSS = wins)
+				// higher wins: the place of the token's first rule in `theme_highlight.css`
 				highlight.priority = highlight_priorities[name as keyof typeof highlight_priorities] ?? 0;
 				CSS.highlights.set(name, highlight);
 			}
@@ -169,15 +167,11 @@ export class HighlightManager {
 		}
 	}
 
-	/**
-	 * Clears only this manager's ranges from the shared highlights. Defensive:
-	 * a highlight may already be gone (e.g. another manager removed the last
-	 * range, or HMR reset the registry), which is a valid state, not an error.
-	 */
+	/** Removes this manager's ranges, and each shared highlight that leaves empty. */
 	clear_element_ranges(): void {
 		for (const [name, ranges] of this.element_ranges) {
 			const highlight = CSS.highlights.get(name);
-			if (!highlight) continue;
+			if (!highlight) continue; // something else cleared the registry
 
 			for (const range of ranges) {
 				highlight.delete(range);
@@ -210,11 +204,7 @@ export class HighlightManager {
 		return range;
 	}
 
-	/**
-	 * Walks the flat event stream, collecting one range per token (leaf or
-	 * container, shared across its type and aliases) directly from event offsets.
-	 * Offsets past the text node's length are clamped.
-	 */
+	/** Walks the event stream, collecting one range per token, leaf or container. */
 	#collect_ranges(
 		lexed: LexedSyntax,
 		text_node: Node,
@@ -260,11 +250,9 @@ export class HighlightManager {
 	}
 
 	/**
-	 * Pushes one range for `[start, end)` (clamped to `text_length`), shared
-	 * across the token type's own class and each of its aliases — the same range
-	 * object can belong to multiple `Highlight` sets. Names come precomputed
-	 * from `highlight_names_of`, so nothing allocates per token here except the
-	 * range itself.
+	 * Pushes one range for `[start, end)`, clamped to `text_length`, under the
+	 * token type's name and each of its aliases. A token starting past the text
+	 * is dropped.
 	 */
 	#push_token(
 		info: TokenTypeInfo,

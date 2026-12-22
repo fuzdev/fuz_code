@@ -1,12 +1,17 @@
-<script lang="ts">
-	/**
-	 * Renders code with the CSS Custom Highlight API when available, falling
-	 * back to HTML generation —
-	 * https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API
-	 *
-	 * Requires importing `theme_highlight.css` instead of `theme.css`.
-	 */
+<!--
+@component
+Renders source code in a `<code>` element, styled with the
+[CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API),
+which colors ranges of one text node, or with HTML like `Code` where the API is missing.
 
+Import `theme_highlight.css` instead of `theme.css`, and without fuz_css also
+`theme_variables.css`. It styles both forms, but the API can't apply its bold and italic.
+Remaining props go on the `<code>`.
+
+Experimental: use `Code` in production.
+-->
+
+<script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { SvelteHTMLElements } from 'svelte/elements';
 
@@ -28,21 +33,16 @@
 		/** The source code to syntax highlight. */
 		content: string;
 		/**
-		 * Language identifier (e.g. 'ts', 'css', 'html', 'json', 'svelte', 'md').
-		 * Selects the registered lexer and sets the `data-lang` attribute. `null`
-		 * or an unregistered id disables highlighting (content renders as plain
-		 * text, and an unregistered id logs an error in DEV); `undefined` falls
-		 * back to the default ('svelte').
+		 * The id or alias of a language registered in `syntax_styler`, such as
+		 * `'ts'`, also set as the `data-lang` attribute. `null` renders `content` as
+		 * plain text, and so does an unregistered id, which logs an error in DEV.
 		 *
 		 * @default 'svelte'
 		 */
 		lang?: string | null;
 		/**
-		 * Highlighting mode: `'auto'` uses the CSS Custom Highlight API when
-		 * supported and falls back to HTML, `'ranges'` forces the Highlight API
-		 * (requires browser support), `'html'` forces HTML generation with CSS
-		 * classes. The Highlight API has limited browser support and requires
-		 * `theme_highlight.css` instead of `theme.css`.
+		 * Whether to use the Highlight API. `'auto'` and `'ranges'` do the same: they
+		 * use it where it's available and HTML elsewhere. `'html'` always uses HTML.
 		 *
 		 * @default 'auto'
 		 */
@@ -55,9 +55,7 @@
 		inline?: boolean;
 		/**
 		 * Whether to wrap long lines in block code (`white-space: pre-wrap`
-		 * instead of `pre`). Wraps at whitespace, and fuz_css's `overflow-wrap: break-word`
-		 * breaks a long unbroken token (URL, hash) only when it would overflow
-		 * the line. Ignored for inline code.
+		 * instead of `pre`). Ignored for inline code.
 		 *
 		 * @default false
 		 */
@@ -69,9 +67,13 @@
 		 */
 		syntax_styler?: SyntaxStyler;
 		/**
-		 * Optional snippet to customize how the highlighted markup is rendered.
-		 * - In HTML mode: receives the generated HTML string
-		 * - In range mode: receives the plain text content
+		 * Optional snippet to customize how the code is rendered. What it receives
+		 * depends on the form (see `mode`):
+		 *
+		 * - HTML: the generated HTML string. It isn't used when `content` renders as
+		 *   plain text (see `lang`).
+		 * - the Highlight API: `content` itself, to render as text directly in the
+		 *   `<code>`. Text inside an element isn't highlighted.
 		 */
 		children?: Snippet<[markup: string]>;
 	} = $props();

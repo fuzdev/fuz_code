@@ -1,38 +1,29 @@
 /**
- * Diff-viewer HTML generation: syntax-highlighted diffs with CSS classes, as
- * unified rows or side-by-side cells, composed from `@fuzdev/fuz_util`'s diff
- * data and the lexer substrate's per-line renderer. The returned HTML is the
- * rows only — the caller owns the wrapper element (`CodeDiff.svelte` renders
- * `<div class="code_diff">`, with `split` added for the side-by-side view,
- * styled by `theme_diff.css`).
+ * Renders syntax-highlighted line diffs as HTML, unified or side by side. The
+ * HTML is the rows alone, and the caller supplies the wrapper that
+ * `theme_diff.css` styles, a `<div class="code_diff">`, with the class `split`
+ * added for side by side. `CodeDiff.svelte` is the component form.
  *
- * The pipeline is three cacheable stages. A `DiffSide` is one lexed text,
- * reusable across any number of diffs (a consumer caches it by content). A
- * `DiffModel` is two sides plus their `DiffLine`s, computed by `diff_lines`
- * or supplied by the caller, with the pairing of changed lines and their
- * emphasis worked out lazily, one change at a time. The renderers draw any
- * `DiffRowSource` — the narrower surface a model implements — as a range
- * of rows (`render_diff_unified_rows_html`, `render_diff_split_rows_html`)
- * or the whole document with its unchanged regions elided
- * (`render_diff_model_unified_html`, `render_diff_model_split_html`);
- * `render_diff_unified_html` and `render_diff_split_html` do all three
- * stages from two strings.
+ * `render_diff_unified_html` and `render_diff_split_html` start from two texts.
+ * They run three stages, whose results can each be kept and reused:
  *
- * Every row carries its line numbers as `data-a` / `data-b` (absent on the
- * side it lacks) and, inside a hunk, the hunk's index as `data-hunk`, so a
- * consumer maps an element to its line by event delegation;
- * `apply_diff_highlight` restyles highlighted rows in place.
+ * - a `DiffSide` is one text, lexed once for any number of diffs
+ * - a `DiffModel` is two sides with their `DiffLine`s, and pairs the changed
+ *   lines
+ * - the renderers draw a model, either whole with its unchanged regions elided,
+ *   or a range of its rows
  *
- * A diff known only by a patch's hunks renders through
- * `create_diff_patch_source`, highlighted approximately — each run of hunks
- * lexed on its own — with the lines between hunks counted, until the texts
- * arrive and a `DiffModel` replaces it.
+ * When only a patch's hunks are known, a `DiffPatchSource` takes the model's
+ * place, with approximate highlighting. The renderers take either one, as a
+ * `DiffRowSource`.
  *
- * `elide: 'expand'` bounds the DOM of a big diff with a way back: elided
- * regions render as count rows with expand controls, and the lines in
- * `expanded` (`b` line numbers) as rows. `render_diff_segments` renders the
- * document in keyed pieces, so a component re-renders only the pieces an
- * expansion changes.
+ * Rows carry their line numbers as `data-a` and `data-b`. Rows in a hunk also
+ * carry its index as `data-hunk`. So one event listener on the wrapper can tell
+ * which line an element is in.
+ *
+ * To keep the DOM of a big diff small, `elide: 'expand'` leaves unchanged lines
+ * out until `expanded` names them, and `render_diff_segments` renders in keyed
+ * pieces, so that revealing lines replaces only the pieces that change.
  *
  * @module
  */
@@ -57,76 +48,64 @@ import {
 import { syntax_styler_global } from './syntax_styler_global.ts';
 import type { SyntaxStyler } from './syntax_styler.ts';
 
-/**
- * Options for `create_diff_side`.
- */
 export interface DiffSideOptions {
 	/**
-	 * Language id for syntax highlighting. `null` (or an unregistered id)
-	 * renders plain escaped text with diff chrome only.
+	 * Language id for syntax highlighting. `null` or an unregistered id renders
+	 * plain escaped text.
 	 *
 	 * @default null
 	 */
 	lang?: string | null;
-	/**
-	 * @default syntax_styler_global
-	 */
+	/** @default syntax_styler_global */
 	syntax_styler?: SyntaxStyler;
 }
 
 /**
- * One side of a diff: a text lexed once as a whole document, so multi-line
- * constructs highlight correctly on every line, with its per-line HTML
- * fragments rendered on demand and cached. A side doesn't know what it's
- * diffed against, so one side serves any number of `DiffModel`s — cache it
- * by content (a blob hash, say) and a moving diff range lexes each text
- * once. Line numbers are 1-based, as in `DiffLine`.
+ * One text of a diff, lexed once as a whole document, so a line inside a
+ * multi-line construct is highlighted as part of it. A side doesn't depend on
+ * the other text, so one side serves any number of `DiffModel`s: cache it by
+ * content. Each line's HTML is rendered on first use and kept. Lines are
+ * numbered from 1, as in `DiffLine`.
  */
 export interface DiffSide {
 	readonly text: string;
-	/**
-	 * The language id the side was created with, `null` for plain text.
-	 */
+	/** The language id as given, even an unregistered one, or `null` for plain text. */
 	readonly lang: string | null;
-	/**
-	 * The side's own copy of its whole-document lex, kept past later lexes.
-	 */
+	/** The lex of the whole text, a copy that later lexes don't overwrite. */
 	readonly lexed: LexedSyntax;
 	/**
-	 * The number of lines `render_syntax_html_lines` gives the text, counting
-	 * the empty line after a trailing newline.
+	 * How many lines the text has, counting the empty one after a trailing
+	 * newline.
 	 */
 	readonly line_count: number;
 	/**
-	 * The number of lines a diff numbers, as `diff_lines` splits the text: no
-	 * line after a trailing newline, and none at all for `''`.
+	 * How many lines a diff numbers, as `diff_lines` splits the text: a trailing
+	 * newline adds no line, and `''` has none.
 	 */
 	readonly diff_line_count: number;
 	/**
-	 * Returns the offset in `text` where `line` starts.
+	 * The offset in `text` where `line` starts.
 	 *
-	 * @throws RangeError when `line` isn't one of the side's lines
+	 * @throws RangeError if `line` isn't an integer from 1 to `line_count`
 	 */
 	line_start(line: number): number;
 	/**
-	 * Returns the highlighted HTML of `line`, without emphasis — rendered on
-	 * first use and cached.
+	 * The highlighted HTML of `line`, without emphasis.
 	 *
-	 * @throws RangeError when `line` isn't one of the side's lines
+	 * @throws RangeError if `line` isn't an integer from 1 to `line_count`
 	 */
 	fragment(line: number): string;
 	/**
-	 * Renders and caches the fragments of lines `first` through `last` not
-	 * yet rendered, a contiguous run per render call, so drawing a range of
-	 * rows renders its lines together rather than one at a time. The range is
+	 * Renders ahead what `fragment` returns for lines `first` through `last`,
+	 * with one pass per run of contiguous lines not yet rendered. The range is
 	 * clamped to the side's lines.
 	 */
 	prepare_fragments(first: number, last: number): void;
 	/**
-	 * Renders lines `first` through `last` with `marks`, absolute `[start,
-	 * end)` ranges into `text` wrapped in `<mark>` — emphasis, which depends
-	 * on the line's partner and so isn't cached here. The range is clamped to
-	 * the side's lines.
+	 * Renders lines `first` through `last` with the text in `marks` wrapped in
+	 * `<mark>` (see `RenderSyntaxHtmlLinesOptions.marks`). The range is clamped to
+	 * the side's lines. The result isn't cached, since the marks depend on what
+	 * the side is diffed against.
 	 */
 	render_fragments(first: number, last: number, marks?: Array<SyntaxHtmlMark>): Array<string>;
 }
@@ -141,16 +120,15 @@ class DiffSideState implements DiffSide {
 	readonly #index: SyntaxLineIndex;
 	readonly #fragments: Array<string | undefined>;
 	/**
-	 * Lines lexed before the side's own, from a snippet prefix, and hidden:
-	 * line 1 is the line after them.
+	 * How many lines of snippet prefix come before the side's own and stay
+	 * hidden: line 1 is the line after them.
 	 */
 	readonly #hidden: number;
 
 	/**
-	 * @param prefix - lines lexed before `text` as its context and hidden, so
-	 *   `text` is `prefix` and the side's own text, and line numbers and
-	 *   `line_start` count past the prefix — a patch snippet's guessed
-	 *   context (see `SyntaxLang.snippet_prefix`). Ends in a newline, or `''`.
+	 * @param prefix - `''`, or lines ending in a newline, lexed before `text` as
+	 *   its context (see `SyntaxLang.snippet_prefix`). Line numbers skip these
+	 *   lines, but `this.text` and the offsets of `line_start` include them.
 	 */
 	constructor(text: string, options: DiffSideOptions, prefix = '') {
 		const { lang = null, syntax_styler = syntax_styler_global } = options;
@@ -223,146 +201,123 @@ class DiffSideState implements DiffSide {
 	}
 }
 
-/**
- * Lexes `text` into a `DiffSide`. An unregistered `lang` renders as plain
- * text, like `null`.
- */
+/** Lexes `text` into a `DiffSide`. */
 export const create_diff_side = (text: string, options: DiffSideOptions = {}): DiffSide =>
 	new DiffSideState(text, options);
 
-/**
- * A half-open `[start, end)` range of indices into `DiffRowSource.lines`.
- */
+/** A half-open `[start, end)` range of indices into `DiffRowSource.lines`. */
 export interface DiffRowRange {
 	start: number;
 	end: number;
 }
 
 /**
- * What the row renderers read: a diff's lines and, per line, its partner and
- * its highlighted HTML. `DiffModel` is the one built from two whole texts; a
- * source holding only some of a diff's lines (its hunks, say) implements the
- * same surface, with `elided_count` counting the lines it doesn't hold.
+ * What the row renderers read: a diff's lines, how they pair, and each line's
+ * highlighted HTML. A `DiffModel` has every line of both texts. A source can
+ * also hold only some of a diff's lines, as a `DiffPatchSource` does.
  */
 export interface DiffRowSource {
-	/**
-	 * The rows, in order. Don't mutate.
-	 */
+	/** The rows, in order. Don't mutate. */
 	readonly lines: ReadonlyArray<DiffLine>;
 	/**
-	 * The gutter's width in chars, fitting the larger side's final line
-	 * number, so every range of rows pads its numbers alike.
+	 * How many chars the gutter pads a line number to. It has to fit every line
+	 * number of `lines`, so that any range of rows lines up with the others.
 	 */
 	readonly width: number;
 	/**
-	 * Returns the hunks for `context_lines` as ranges of `lines`, in order —
-	 * the rows a whole-document render shows, the gaps around them being the
-	 * elided regions. The count is floored, and a negative or `NaN` count is
-	 * `0`.
+	 * The hunks for `context_lines` of context (default 3) as ranges of `lines`,
+	 * in order, empty when nothing changed. The rows between them, before the
+	 * first, and after the last are the elided regions. The count is floored, and
+	 * a negative or `NaN` count is `0`.
 	 */
 	hunk_ranges(context_lines?: number): ReadonlyArray<Readonly<DiffRowRange>>;
 	/**
-	 * Returns how many unchanged lines the elided region at rows `[start,
-	 * end)` stands for — a gap between hunks, or before the first or after
-	 * the last — counted from line numbers, so a source that doesn't hold a
-	 * gap's rows still counts them. `null` when the count is unknown, as the
-	 * gap after a patch's last hunk is: a patch never says how long the file
-	 * is. A gap with no rows renders as a count row whatever `elide` says.
+	 * How many unchanged lines the elided region at rows `[start, end)` stands
+	 * for, including lines the source holds no rows for. `null` when that's
+	 * unknown, as it can be after a patch's last hunk, since a patch doesn't say
+	 * how long the file is.
 	 */
 	elided_count(start: number, end: number): number | null;
 	/**
-	 * Returns the last `b` line number at or before row `index` in the file,
-	 * `0` before the first — for a removed row, the `b` line it follows. A
-	 * source lacking rows counts the lines it lacks: a run of removals that
-	 * starts past the file's first line follows a `b` line no row holds, so
-	 * the renderers can't find it by looking at earlier rows. `-1` is `0`.
+	 * The last `b` line number at or before row `index`, or `0` when there's none
+	 * or `index` is `-1`. For a removed row that's the `b` line it follows, even
+	 * one no row holds, so the renderers can't read it off the earlier rows.
 	 */
 	b_through(index: number): number;
 	/**
-	 * Returns the index of the line that the line at `index` pairs with, or
-	 * `-1` for an unpaired or unchanged line.
+	 * The index of the line that the line at `index` pairs with, or `-1` for an
+	 * unpaired or unchanged line.
 	 *
-	 * @throws RangeError when `index` isn't a row
+	 * @throws RangeError if `index` isn't a row
 	 */
 	partner(index: number): number;
 	/**
-	 * Returns the highlighted HTML of the line at `index` on `side`, with its
-	 * pair's emphasis when `intraline` is set. Unlike the renderers'
-	 * `intraline` option, which defaults to `true`, this defaults to plain.
+	 * The highlighted HTML of the line at `index` on `side`. With `intraline`, a
+	 * paired line has its emphasis. That's off by default here, unlike the
+	 * renderers' `intraline` option.
 	 *
-	 * @throws RangeError when `index` isn't a row, or the line has no number
-	 *   on `side`
+	 * @throws RangeError if `index` isn't a row, or the line has no number on `side`
 	 */
 	fragment(index: number, side: 'a' | 'b', intraline?: boolean): string;
 	/**
-	 * Renders ahead the fragments that drawing rows `[start, end)` reads, a
-	 * few passes over each side rather than one per line — see
-	 * `DiffPrepareOptions`. May be a no-op: `fragment` renders whatever
-	 * wasn't prepared.
+	 * Renders ahead the fragments that drawing rows `[start, end)` reads, in
+	 * fewer passes than one per line. An implementation can do nothing here, since
+	 * `fragment` renders whatever isn't prepared.
 	 */
 	prepare(start: number, end: number, options?: DiffPrepareOptions): void;
 }
 
-/**
- * Options for `DiffRowSource.prepare`, saying which fragments the rows will
- * be drawn with.
- */
+/** How the rows given to `DiffRowSource.prepare` will be drawn. */
 export interface DiffPrepareOptions {
 	/**
-	 * Both sides of every row, as the split view draws them, rather than the
-	 * unified view's removed lines from `a` and the rest from `b`.
+	 * Whether every row is drawn on both its sides, as in the split view. The
+	 * unified view draws a removed line from `a` and any other line from `b`.
 	 *
 	 * @default false
 	 */
 	split?: boolean;
 	/**
-	 * The paired lines' emphasized fragments too.
+	 * Whether paired lines are drawn with their emphasis.
 	 *
 	 * @default false
 	 */
 	intraline?: boolean;
 }
 
-/**
- * Options for `create_diff_model`.
- */
 export interface DiffModelOptions {
 	/**
-	 * The diff's lines — git's own diff converted to `DiffLine`s, say. When
-	 * absent, `diff_lines` computes them from the sides' texts. Supplied lines
-	 * must number every line of both sides: each side's numbers are integers
-	 * counting up from 1 with no gaps to the side's `diff_line_count`, present
-	 * exactly on the sides a line's `type` has. The texts aren't compared with
-	 * the sides'. The model keeps the array, so don't mutate it after.
+	 * The diff's lines, such as git's own diff converted to `DiffLine`s, in place
+	 * of the ones `diff_lines` computes. They must number every line of both
+	 * sides: each side's numbers count up from 1 to its `diff_line_count` with no
+	 * gaps, and are `null` on a side the line's `type` lacks. Their text isn't
+	 * compared with the sides' texts. The model keeps the array, so don't mutate
+	 * it after.
 	 */
 	lines?: Array<DiffLine>;
 	/**
-	 * See `DiffOptions.max_cost` in `@fuzdev/fuz_util/diff.ts`; unused when
-	 * `lines` is supplied.
+	 * How many edits `diff_lines` searches for before it gives up and shows
+	 * everything between the first and last change as replaced. Left out,
+	 * `diff_lines` uses its own default. Unused when `lines` is supplied. See `DiffOptions.max_cost` in
+	 * `@fuzdev/fuz_util/diff.ts`.
 	 */
 	max_cost?: number;
 }
 
 /**
- * A diff of two whole `DiffSide`s, what the renderers draw. The model owns
- * what depends on both sides — the hunks for a context size, which removed
- * line pairs with which added line, and the pairs' emphasis — and computes
- * each lazily, so rendering a few rows of a large diff pairs only the changes
- * those rows are in.
+ * A diff of two whole `DiffSide`s. The hunks, the pairing of changed lines, and
+ * their emphasis are computed on first use, and the pairing one change at a
+ * time, so rendering a few rows pairs only the changes they're in.
  *
- * Within a change (a run of removes and the adds after it), lines pair by
- * similarity: among the ways to pair the change's lines without crossing, the
- * one with the highest total similarity, so a removed line pairs with the
- * added line it became wherever that sits. A change whose estimated pairing
- * work is past a fixed budget pairs by position instead.
+ * Within a change (a run of removed lines and the added lines after it), lines
+ * pair by similarity: of the ways to pair them without crossing, the one with
+ * the highest total. Lines too different don't pair, nor do lines over 1000
+ * chars. A change so big that comparing its lines costs too much pairs them by
+ * position instead.
  */
 export interface DiffModel extends DiffRowSource {
 	readonly a: DiffSide;
 	readonly b: DiffSide;
 	readonly lines: Array<DiffLine>;
-	/**
-	 * Cached per count.
-	 */
 	hunk_ranges(context_lines?: number): ReadonlyArray<Readonly<DiffRowRange>>;
 }
 
@@ -373,20 +328,19 @@ export interface DiffModel extends DiffRowSource {
 const PAIR_MIN_SIMILARITY = 0.3;
 
 /**
- * A change whose estimated pairing work exceeds this pairs its lines by
- * position instead of by similarity. The estimate is the worst case of
- * diffing every removed line against every added one, the sum of their
- * squared combined lengths, so it bounds what one change can cost: a few
- * dozen ordinary lines a side pair by similarity, and a large rewrite or a
- * block of very long lines does not.
+ * The most a change's estimated pairing work can be before it pairs its lines
+ * by position instead of by similarity. The estimate is the worst case of
+ * diffing every removed line against every added one: the sum of their squared
+ * combined lengths. At 40 chars a line, a change of 35 lines a side is the
+ * largest that pairs by similarity.
  */
 const PAIR_MAX_COST = 8_000_000;
 
 /**
  * `diff_segments` at the pairing threshold: the changed ranges of a removed
- * and an added line, or `null` when the two are too different to pair.
- * `joined` merges ranges a few matched chars apart, the form to display;
- * unjoined ranges count the changed chars exactly.
+ * and an added line, or `null` when the two are too different, or either is
+ * too long, to pair. `joined` merges ranges a few matched chars apart, the form
+ * to display. Unjoined ranges count the changed chars exactly.
  */
 const pair_segments = (removed: string, added: string, joined: boolean): DiffSegments | null =>
 	diff_segments(removed, added, {
@@ -399,13 +353,10 @@ const pair_segments = (removed: string, added: string, joined: boolean): DiffSeg
 
 /**
  * Pairs the removed lines `[removes_start, adds_start)` of one change with
- * its added lines `[adds_start, end)`, calling `on_pair` with each pair's
- * indices and display segments.
- *
- * A pair is two lines `diff_segments` finds similar enough to emphasize.
- * Among the ways to pair the lines without crossing, this takes the one with
- * the highest total similarity. A change past `PAIR_MAX_COST` pairs the k-th
- * removed line with the k-th added line.
+ * its added lines `[adds_start, end)` as `DiffModel` describes, calling
+ * `on_pair` with each pair's indices and display segments. The pairing by
+ * similarity is a sequence alignment by dynamic programming. A change past
+ * `PAIR_MAX_COST` compares the k-th removed line with only the k-th added line.
  */
 const pair_change = (
 	lines: Array<DiffLine>,
@@ -502,10 +453,9 @@ const pair_change = (
 };
 
 /**
- * Throws unless `lines` number every line of both sides: on each side,
- * integers counting up from 1 with no gaps to the side's `diff_line_count`,
- * present exactly on the sides a line's type has. Returns the larger side's
- * final line number.
+ * Throws unless `lines` number every line of both sides, as
+ * `DiffModelOptions.lines` requires. Returns the larger side's final line
+ * number.
  */
 const validate_diff_lines = (lines: Array<DiffLine>, a: DiffSide, b: DiffSide): number => {
 	let a_last = 0;
@@ -547,14 +497,15 @@ const validate_diff_lines = (lines: Array<DiffLine>, a: DiffSide, b: DiffSide): 
 };
 
 /**
- * Emphasized lines at most this many lines apart render in one pass.
+ * Emphasized lines at most this many lines apart render in one pass, along
+ * with the lines between them. Higher makes fewer passes, lower renders fewer
+ * lines between.
  */
 const MARKED_CLUSTER_GAP = 16;
 /**
- * Plain lines render in runs of lines at most this many apart. An
- * emphasized line between two plain ones splits the run: rendering it plain
- * too, only for the emphasized pass to render it again, measured slower on
- * edit-heavy diffs than the extra call.
+ * Plain lines at most this many lines apart render in one pass. Above 1, a pass
+ * would also render plain the emphasized lines between them, which the
+ * emphasized pass has already rendered.
  */
 const PLAIN_GAP = 1;
 
@@ -567,17 +518,11 @@ class DiffModelState implements DiffModel {
 	readonly width: number;
 
 	readonly #hunk_ranges: Map<number, ReadonlyArray<Readonly<DiffRowRange>>> = new Map();
-	/**
-	 * Each line's partner index, `-1` when unpaired; valid where `#paired`.
-	 */
+	/** Each line's partner index, `-1` when unpaired; valid where `#paired`. */
 	readonly #partners: Int32Array;
-	/**
-	 * Whether each line's change has been paired.
-	 */
+	/** Whether each line's change has been paired. */
 	readonly #paired: Uint8Array;
-	/**
-	 * Each paired line's emphasis, absolute into its side's text.
-	 */
+	/** Each paired line's emphasis, absolute into its side's text. */
 	readonly #marks: Map<number, Array<SyntaxHtmlMark>> = new Map();
 	readonly #marked_fragments: Map<number, string> = new Map();
 
@@ -729,9 +674,9 @@ class DiffModelState implements DiffModel {
 	}
 
 	/**
-	 * Renders the emphasized fragments of the `type` rows in `[from, to)` not
-	 * yet rendered, with one pass per cluster of nearby lines: a pass costs a
-	 * resume, so lines a few apart share one, rendering the few between.
+	 * Renders the emphasized fragments of the `type` rows in `[from, to)` not yet
+	 * rendered, one pass per cluster of lines within `MARKED_CLUSTER_GAP` of the
+	 * next.
 	 */
 	#prepare_marked(from: number, to: number, type: 'remove' | 'add'): void {
 		const { lines } = this;
@@ -771,9 +716,8 @@ class DiffModelState implements DiffModel {
 	}
 
 	/**
-	 * Returns the bounds of the change holding the line at `index`, a run of
-	 * removes then the run of adds after it: `[removes_start, adds_start,
-	 * end]`.
+	 * Returns `[removes_start, adds_start, end]` for the change holding the line
+	 * at `index`, a run of removes then the run of adds after it.
 	 */
 	#change_bounds(index: number): [number, number, number] {
 		const { lines } = this;
@@ -818,9 +762,7 @@ class DiffModelState implements DiffModel {
 		}
 	}
 
-	/**
-	 * Pairs the change holding the line at `index`, once.
-	 */
+	/** Pairs the change holding the line at `index`, once. */
 	#pair(index: number): void {
 		const paired = this.#paired;
 		if (paired[index]) return;
@@ -855,14 +797,10 @@ class DiffModelState implements DiffModel {
 }
 
 /**
- * Creates the `DiffModel` of sides `a` and `b`. Throws when supplied `lines`
- * don't number the sides' lines — a bug in whatever produced them, since
- * lines from outside (a git diff, say) are validated where they're parsed,
- * and a diff of only some lines (a `-U0` patch's hunks) is a different input.
+ * Creates the `DiffModel` of sides `a` and `b`. For a diff of only some lines,
+ * such as a patch's hunks, use `create_diff_patch_source`.
  *
- * @throws Error when `options.lines` has an unknown type, a line number that
- *   isn't the next integer on its side, a number on a side its type lacks,
- *   or stops short of a side's last line
+ * @throws Error if `options.lines` don't number every line of both sides
  */
 export const create_diff_model = (
 	a: DiffSide,
@@ -870,88 +808,62 @@ export const create_diff_model = (
 	options: DiffModelOptions = {}
 ): DiffModel => new DiffModelState(a, b, options);
 
-/**
- * Options for `create_diff_patch_source`.
- */
 export interface DiffPatchSourceOptions extends DiffSideOptions {
 	/**
 	 * How many lines the original text has, when known, counted as
-	 * `DiffSide.diff_line_count` counts them (a trailing newline adds no
-	 * line). It counts the unchanged lines after the last hunk, which a
-	 * patch doesn't say, and widens the gutter to fit the final line number.
-	 * A `null` or absent count is unknown, unless `patch_context` or a final
-	 * line's `no_newline` proves where the file ends.
+	 * `DiffSide.diff_line_count` counts them. A patch doesn't say, so without a
+	 * line count the number of unchanged lines after the last hunk can be unknown.
+	 * This or `b_line_count` is enough.
 	 */
 	a_line_count?: number | null;
 	/**
-	 * How many lines the updated text has, when known — see `a_line_count`.
+	 * How many lines the updated text has, when known, counted as `a_line_count`
+	 * is.
 	 */
 	b_line_count?: number | null;
 	/**
-	 * The context the patch was made with, the `<n>` of `git diff -U<n>`.
-	 * A patch gives each change that many unchanged lines after it where the
-	 * file has them, so a last hunk ending in fewer proves the file ends
-	 * there, and the count after it is `0`. Unrelated to the renderers'
-	 * `context_lines`, which says how much of the held context to show. A
-	 * value larger than the patch's real context wrongly proves the end of
-	 * any file whose last change is near it; `null`, absent, or `0` proves
-	 * nothing.
+	 * The context the patch was made with, the `<n>` of `git diff -U<n>`. If the
+	 * last hunk ends in fewer unchanged lines than that, the file ends there, so
+	 * no lines follow it. A value larger than the patch's real context can wrongly
+	 * hide the lines after the last hunk. `null` and `0` say nothing about where
+	 * the file ends. This is unrelated to the renderers' `context_lines`, which
+	 * says how much of the patch's context to show.
 	 */
 	patch_context?: number | null;
 }
 
 /**
- * A diff known only by its hunks — a patch's, as from `git diff`, without
- * either text — that the row renderers draw like a `DiffModel` of the same
- * two texts: the same rows with the same numbers, pairing, and emphasis
- * wherever it holds the rows, and a count row for each stretch of unchanged
- * lines it doesn't. Up to the patch's own context, `context_lines` makes the
- * same hunks with the same `data-hunk` indices; past it the patch has no
- * more lines to show, so its hunks are smaller than the model's and may
- * index differently. Until the line counts are known, the gutter fits the
- * largest line number the hunks hold, so it can be a char narrower than the
- * model's.
+ * A diff known only by a patch's hunks, such as `git diff` output, without
+ * either text. The renderers draw the rows it holds as they would a
+ * `DiffModel`'s of the same diff, with the same numbers, pairing, and
+ * emphasis. Each stretch of unchanged lines it lacks is a count row.
  *
- * Its highlighting is approximate. With no whole text to lex, each run of
- * contiguous hunks lexes as a snippet, one per side (its context and
- * removed lines for `a`, its context and added lines for `b`), so a hunk
- * that starts inside a construct opened in the lines before it — a block
- * comment, a template literal — highlights as if the construct weren't
- * open. A language with a `snippet_prefix` guesses the context a snippet
- * starts in, carried from snippet to snippet of a side — the built-in
- * Svelte, HTML, and markdown lexers find a hunk inside a `<script>` or
- * `<style>`, or a fence — and a wrong guess mis-highlights the snippet. A
- * snippet's damage stays in its own hunk. The
- * cure is to fetch both texts and render a `DiffModel` instead, which
- * `CodeDiff` swaps in without losing its place (see `CodeDiff`'s `hunks`).
+ * Highlighting is approximate. Each run of contiguous hunks is lexed on its
+ * own, so a hunk that starts inside a construct opened in the lines before it,
+ * such as a block comment, highlights as if the construct weren't open. The
+ * built-in Svelte, HTML, and Markdown lexers guess part of that context (see
+ * `SyntaxLang.snippet_prefix`), and a wrong guess mis-highlights lines. To
+ * highlight exactly, fetch both texts and render a `DiffModel`, which
+ * `CodeDiff` swaps in without losing its place (see its `hunks` prop).
+ *
+ * A `context_lines` above the patch's own shows no more lines than the patch
+ * holds, so the hunks and their `data-hunk` indices can differ from the
+ * model's. The gutter fits the largest line number the source knows of, so it
+ * can be narrower than the model's while the line counts are unknown.
  */
 export interface DiffPatchSource extends DiffRowSource {
-	/**
-	 * The hunks the source was created from. Don't mutate.
-	 */
+	/** The hunks the source was created from. Don't mutate. */
 	readonly hunks: ReadonlyArray<DiffHunk>;
-	/**
-	 * The language id the source was created with, `null` for plain text —
-	 * as given, like `DiffSide.lang`: an unregistered id is reported as is,
-	 * and its snippets lex as plain text.
-	 */
+	/** The language id as given, even an unregistered one, or `null` for plain text. */
 	readonly lang: string | null;
 	/**
-	 * How many lines the original text has: given, or proven by
-	 * `patch_context` or a final line's `no_newline`, else `null`.
+	 * How many lines the original text has, as given or as worked out from
+	 * `b_line_count`, `patch_context`, or a line's `no_newline`. `null` when none of
+	 * them says.
 	 */
 	readonly a_line_count: number | null;
-	/**
-	 * How many lines the updated text has — see `a_line_count`.
-	 */
+	/** How many lines the updated text has, known whenever `a_line_count` is. */
 	readonly b_line_count: number | null;
-	/**
-	 * Cached per count. A count above the patch's own context can't show
-	 * more lines than the patch holds, so the hunks are as big as the
-	 * patch's (merged where the patch's lines touch); a smaller count trims
-	 * them, and splits a hunk whose changes are far enough apart, the rows
-	 * it trims rendering as elided runs.
-	 */
 	hunk_ranges(context_lines?: number): ReadonlyArray<Readonly<DiffRowRange>>;
 }
 
@@ -963,10 +875,10 @@ const to_prefix_lines = (prefix: string): string =>
 	prefix === '' || prefix.endsWith('\n') ? prefix : prefix + '\n';
 
 /**
- * A run of hunks whose lines are contiguous on both sides: rows `[start,
- * end)` of the source, lexed together as one snippet per side, with `a_base`
- * and `b_base` lines on each side before it. Its model, numbered from 1
- * within the snippets, is built on first use.
+ * A run of hunks with no lines missing between them: rows `[start, end)` of
+ * the source, lexed together as one snippet per side. `a_base` and `b_base` are
+ * how many lines of each side come before it. Its model, numbered from 1 within
+ * the snippets, is built on first use.
  */
 interface DiffPatchBlock {
 	start: number;
@@ -992,9 +904,7 @@ class DiffPatchSourceState implements DiffPatchSource {
 
 	readonly #syntax_styler: SyntaxStyler;
 	readonly #blocks: Array<DiffPatchBlock> = [];
-	/**
-	 * Whether the blocks' snippet prefixes are guessed yet.
-	 */
+	/** Whether the blocks' snippet prefixes are guessed yet. */
 	#prefixed = false;
 	readonly #hunk_ranges: Map<number, ReadonlyArray<Readonly<DiffRowRange>>> = new Map();
 	/**
@@ -1004,9 +914,7 @@ class DiffPatchSourceState implements DiffPatchSource {
 	 */
 	readonly #b_before: Int32Array;
 	readonly #b_through: Int32Array;
-	/**
-	 * How many lines of each side follow the last hunk, `null` when unknown.
-	 */
+	/** How many lines of each side follow the last hunk, `null` when unknown. */
 	readonly #trailing: number | null;
 	readonly #b_last: number;
 
@@ -1144,9 +1052,7 @@ class DiffPatchSourceState implements DiffPatchSource {
 		this.#b_through = b_through;
 	}
 
-	/**
-	 * Returns the index of the block holding row `index`.
-	 */
+	/** Returns the index of the block holding row `index`. */
 	#find_block(index: number): number {
 		const blocks = this.#blocks;
 		let low = 0;
@@ -1160,9 +1066,8 @@ class DiffPatchSourceState implements DiffPatchSource {
 	}
 
 	/**
-	 * Returns the model of `block`, lexing its snippets on first use: its
-	 * lines renumbered from 1 within them, so the model pairs and emphasizes
-	 * as a whole text's model does.
+	 * Returns the model of `block`, lexing its snippets on first use. Its lines are
+	 * renumbered from 1 within the snippets, as `create_diff_model` requires.
 	 */
 	#block_model(block: DiffPatchBlock): DiffModel {
 		if (block.model) return block.model;
@@ -1196,9 +1101,7 @@ class DiffPatchSourceState implements DiffPatchSource {
 		return block.model;
 	}
 
-	/**
-	 * Returns the texts of `block`'s lines on each side.
-	 */
+	/** Returns the texts of `block`'s lines on each side. */
 	#block_texts(block: DiffPatchBlock): [a: Array<string>, b: Array<string>] {
 		const a_texts: Array<string> = [];
 		const b_texts: Array<string> = [];
@@ -1211,11 +1114,9 @@ class DiffPatchSourceState implements DiffPatchSource {
 	}
 
 	/**
-	 * Sets each block's snippet prefix per side, from the language's
-	 * `snippet_prefix`, called over every block of a side in order, so what
-	 * one block shows carries to the next — `''` throughout for a language
-	 * without one. Once, on the first block's lex: the guesses are a scan of
-	 * the lines, no lexing.
+	 * Sets every block's snippet prefixes, once, from the language's
+	 * `snippet_prefix`. It's called over a side's blocks in order, so what one
+	 * block shows carries to the next.
 	 */
 	#prepare_prefixes(): void {
 		if (this.#prefixed) return;
@@ -1322,28 +1223,14 @@ class DiffPatchSourceState implements DiffPatchSource {
 }
 
 /**
- * Creates a `DiffPatchSource` from a patch's `hunks` — one file's, in order,
- * as fuz_util's `diff_hunks` returns them or its patch parser reads them
- * from `git diff` output. Each hunk's lines must number its header's lines
- * consecutively (a side with no lines starts at the line before the hunk,
- * as in `@@` headers), hunks must be in order without overlapping, and the
- * unchanged lines between two hunks must be as many on both sides. Throws
- * otherwise — a bug in whatever produced the hunks, since a patch from
- * outside is validated where it's parsed. Nothing is lexed until rows are
- * drawn.
+ * Creates a `DiffPatchSource` from one file's `hunks`, in order, as
+ * `diff_hunks_parse` of `@fuzdev/fuz_util/diff.ts` reads them from `git diff`
+ * output. No hunks, as for a pure rename, is one count row. Nothing is lexed
+ * until rows are drawn.
  *
- * The line counts and `patch_context` are claims about the texts that the
- * hunks can contradict — a count short of the hunks' last line, two counts
- * leaving different numbers of lines after the last hunk, or a count past a
- * proven end — and a contradiction throws too. `CodeDiff`, which may get a
- * count meant for other hunks while new ones arrive, treats a contradicted
- * count as unknown instead.
- *
- * @throws Error when a hunk has no lines, a start or count that isn't a
- *   whole number, lines that don't number its header's, a line after a
- *   side's `no_newline` line, or comes out of order; or when a line count
- *   is short of the hunks' lines or disagrees with the other side's or with
- *   a proven end
+ * @throws Error if the hunks are malformed (such as lines that don't match the
+ *   hunk's start and counts, or hunks out of order), or if a line count
+ *   contradicts the hunks, the other count, or `patch_context`
  */
 export const create_diff_patch_source = (
 	hunks: ReadonlyArray<DiffHunk>,
@@ -1365,25 +1252,21 @@ export interface DiffLineRange {
 	end?: number;
 }
 
-/**
- * Options for the row-range renderers `render_diff_unified_rows_html` and
- * `render_diff_split_rows_html`.
- */
 export interface RenderDiffRowsOptions {
 	/**
-	 * Unchanged lines of context around changes, which decides the hunks rows
-	 * belong to. The row renderers draw exactly the rows asked for, so here it
-	 * only sets `data-hunk`; the whole-document renderers also elide by it.
-	 * Floored to an integer; a negative or `NaN` value counts as `0`, and
-	 * `Infinity` shows every line.
+	 * Unchanged lines of context around each change, which decides where hunks
+	 * start and end. The row-range renderers use it only for `data-hunk`, and the
+	 * whole-document renderers elide what's outside the hunks. Floored, with a
+	 * negative or `NaN` value as `0`. `Infinity` leaves no row elided, unless
+	 * nothing changed, when there's no hunk and the whole document is elided.
 	 *
 	 * @default 3
 	 */
 	context_lines?: number;
 	/**
-	 * Whether paired remove/add lines get intra-line changed-range emphasis
-	 * (`<mark>` spans via `diff_segments`) — see `DiffModel` for how lines
-	 * pair; lines too different from every candidate stay unpaired.
+	 * Whether paired lines get `<mark>` emphasis on the text that changed within
+	 * them — see `DiffModel` for how lines pair. The split view puts paired lines
+	 * side by side either way.
 	 *
 	 * @default true
 	 */
@@ -1402,28 +1285,27 @@ export interface RenderDiffRowsOptions {
 	highlight?: Array<DiffLineRange>;
 }
 
-/**
- * Options for the whole-document renderers `render_diff_model_unified_html`
- * and `render_diff_model_split_html`.
- */
 export interface RenderDiffModelOptions extends RenderDiffRowsOptions {
 	/**
-	 * How elided unchanged regions render: `'details'` as collapsed native
-	 * `<details>` blocks (expandable with zero JS, full content in the DOM),
-	 * `'omit'` as an inert count row (bounded output for huge inputs),
-	 * `'expand'` as count rows with expand controls, showing the lines in
-	 * `expanded` as rows (bounded output with a way back — the controls are
-	 * `<button>`s that do nothing until a script wires them, as `CodeDiff`
-	 * does; see `render_diff_segments`), `'none'` fully expanded.
+	 * How the unchanged regions outside the hunks render:
+	 *
+	 * - `'details'`: a collapsed `<details>` holding the rows, which opens without
+	 *   a script
+	 * - `'omit'`: a row that only counts the lines
+	 * - `'expand'`: a count row with `<button>`s that reveal its lines, and the
+	 *   lines in `expanded` as rows. The buttons need a script, which `CodeDiff`
+	 *   has (see `render_diff_segments`)
+	 * - `'none'`: every row
+	 *
+	 * Lines the source holds no rows for are a count row in every mode.
 	 *
 	 * @default 'details'
 	 */
 	elide?: 'details' | 'omit' | 'expand' | 'none';
 	/**
-	 * With `elide: 'expand'`, the unchanged lines to show as rows rather than
-	 * count — `b` line numbers, normalized as `normalize_diff_expanded` does.
-	 * Lines outside the elided regions are ignored, and so is a region whose
-	 * rows the source doesn't hold.
+	 * With `elide: 'expand'`, the unchanged lines to show as rows, as `b` line
+	 * numbers in any order (see `normalize_diff_expanded`). Lines in a hunk, or
+	 * that the source holds no rows for, are ignored.
 	 */
 	expanded?: ReadonlyArray<DiffExpandedRange>;
 	/**
@@ -1436,19 +1318,12 @@ export interface RenderDiffModelOptions extends RenderDiffRowsOptions {
 	expand_step?: number;
 }
 
-/**
- * Options for `render_diff_unified_html` and `render_diff_split_html`.
- */
 export interface RenderDiffOptions extends RenderDiffModelOptions, DiffSideOptions {
-	/**
-	 * See `DiffOptions.max_cost` in `@fuzdev/fuz_util/diff.ts`.
-	 */
+	/** The cost cap of the line diff — see `DiffModelOptions.max_cost`. */
 	max_cost?: number;
 }
 
-/**
- * What one row-range render needs, resolved once from its options.
- */
+/** What one row-range render needs, resolved once from its options. */
 interface RowsContext {
 	model: DiffRowSource;
 	intraline: boolean;
@@ -1470,9 +1345,7 @@ const to_rows_context = (model: DiffRowSource, options: RenderDiffRowsOptions): 
 	};
 };
 
-/**
- * Returns the index of the first hunk ending after row `index`.
- */
+/** Returns the index of the first hunk ending after row `index`. */
 const find_hunk = (hunks: ReadonlyArray<Readonly<DiffRowRange>>, index: number): number => {
 	let low = 0;
 	let high = hunks.length;
@@ -1514,20 +1387,16 @@ const render_row_attrs = (ctx: RowsContext, line: DiffLine, hunk: number): strin
 	return attrs;
 };
 
-/**
- * Clamps a row range to `lines`.
- */
+/** Clamps a row range to `lines`. */
 const clamp_range = (model: DiffRowSource, start: number, end: number): [number, number] => {
 	const from = Math.max(0, Math.min(start, model.lines.length));
 	return [from, Math.max(from, Math.min(end, model.lines.length))];
 };
 
 /**
- * Pushes a row's text span, from its line's highlighted `fragment`, onto
- * `out` — pieces rather than one joined string, which edit-heavy diffs
- * measured as garbage. An empty line gets a `<br>`: a row with no text
- * contributes nothing to a copied selection, which would drop the source's
- * blank lines.
+ * Pushes a row's text span, holding its line's highlighted `fragment`, onto
+ * `out`. An empty line gets a `<br>`, which is there to keep the blank line in
+ * a copied selection.
  *
  * @mutates out - pushes the span's pieces
  */
@@ -1574,17 +1443,16 @@ const render_unified_rows = (ctx: RowsContext, start: number, end: number, out: 
 };
 
 /**
- * Renders rows `start` up to `end` (indices into `model.lines`) as
- * unified-diff rows: one element per line — `<ins>`/`<del>` for added/removed
- * lines (semantics survive copy/paste and screen readers), `<span>` for
- * context — carrying `diff_line` plus `diff_add`/`diff_remove`/`diff_same`,
- * `diff_highlight` when `highlight` matches, `data-a`/`data-b` line numbers,
- * and `data-hunk` inside a hunk. Gutters are `aria-hidden` and unselectable,
- * and the `+`/`-` markers are CSS generated content, so selecting and copying
- * yields clean code (an empty line carries a `<br>` so the copy keeps it).
- * Removed rows render from `a`'s highlight, added and context rows from
- * `b`'s. No elision: the caller decides which ranges to show, and how to show
- * the rest. The range is clamped to `model.lines`.
+ * Renders rows `[start, end)` of a diff as unified-view HTML, with nothing
+ * elided. The range is clamped to `model.lines`.
+ *
+ * Each line is one element: `<ins>` for an added line, `<del>` for a removed
+ * one, `<span>` for an unchanged one. Its classes are `diff_line`, one of
+ * `diff_add`, `diff_remove`, and `diff_same`, and `diff_highlight` when the
+ * `highlight` option matches it. Its attributes are the line numbers `data-a`
+ * and `data-b`, without the one for a side it lacks, and inside a hunk
+ * `data-hunk`. The markup has no `+` or `-`: `theme_diff.css` draws them, and
+ * makes the gutters unselectable, so that copied text is only code.
  */
 export const render_diff_unified_rows_html = (
 	model: DiffRowSource,
@@ -1686,17 +1554,17 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
 };
 
 /**
- * Renders rows `start` up to `end` (indices into `model.lines`) as
- * side-by-side diff cells — the split-view sibling of
- * `render_diff_unified_rows_html`, same options and row semantics. Output is
- * a flat sequence of half-row cells for a two-column grid: each visual row is
- * one `a`-side cell then one `b`-side cell (`<del>`/`<ins>`/`<span>` with
- * `diff_cell` classes). A context line's two cells both carry its `data-a`
- * and `data-b`. Within a change, a removed line sits beside the added line
- * it pairs with, the unpaired lines between two pairs are top-aligned, and a
- * side with no line in a row gets an empty `.diff_spacer` cell, which
- * carries only `data-hunk`. A range that cuts a change lays out the part
- * inside it as its own change. The range is clamped to `model.lines`.
+ * Renders rows `[start, end)` of a diff as side-by-side HTML, the split-view
+ * sibling of `render_diff_unified_rows_html`, with the same options and
+ * attributes. The output is a flat sequence of `diff_cell` elements for a
+ * two-column grid: each visual row is an `a` cell, then a `b` cell. An unchanged
+ * line's two cells both carry `data-a` and `data-b`.
+ *
+ * Within a change, paired lines sit side by side and the unpaired lines between
+ * two pairs are top-aligned. A side with no line in a row gets an empty
+ * `diff_spacer` cell, which has no line numbers. A range that cuts through a
+ * change lays out only the lines inside it. One whose partner is outside is
+ * placed as unpaired, but keeps its emphasis.
  */
 export const render_diff_split_rows_html = (
 	model: DiffRowSource,
@@ -1711,25 +1579,16 @@ export const render_diff_split_rows_html = (
 };
 
 /**
- * How many lines an expand-up or expand-down control of an `elide: 'expand'`
- * render reveals unless `expand_step` says otherwise, as GitHub's controls
- * do.
+ * The default `expand_step`: how many lines an expand-up or expand-down control
+ * reveals.
  */
 export const DIFF_EXPAND_STEP = 20;
 
 /**
- * A run of unchanged lines an `elide: 'expand'` render shows as rows: `b`
- * line numbers, 1-based and inclusive. An unchanged line has a number on
- * both sides; `b` is the key because it's the version a reader links into
- * and edits, and because line numbers, unlike row indices, mean the same
- * thing in every model of the same two texts — a range survives a new model
- * of the same diff, such as a source holding only hunks upgraded to one
- * holding every line.
- *
- * `normalize_diff_expanded` caps `end` at `Number.MAX_SAFE_INTEGER`, which
- * reads as "to the end of the file", so a normalized value is finite and
- * survives `JSON.stringify`; clamping to a diff whose length is known
- * brings it down to the last line.
+ * A range of unchanged lines that an `elide: 'expand'` render shows as rows, by
+ * `b` line number, 1-based and inclusive. Line numbers, unlike row indices,
+ * mean the same in every source of the same diff, so a range still applies when
+ * a source holding only hunks is replaced by one holding every line.
  */
 export interface DiffExpandedRange {
 	start: number;
@@ -1744,10 +1603,10 @@ export interface DiffExpandedRange {
 export type DiffExpandDirection = 'up' | 'down' | 'all';
 
 /**
- * Returns `ranges` sorted, with overlapping and adjacent ranges merged, the
- * bounds rounded inward to whole lines, a start below 1 raised to 1 and an
- * end past `Number.MAX_SAFE_INTEGER` (an `Infinity`, say) lowered to it, and
- * empty or `NaN` ranges dropped. Doesn't mutate `ranges`.
+ * Returns `ranges` sorted, with overlapping and adjacent ones merged, bounds
+ * rounded inward to whole lines, starts below 1 raised to 1, and empty or `NaN`
+ * ranges dropped. An end past `Number.MAX_SAFE_INTEGER` is lowered to it, so
+ * that `Infinity`, for the end of the file, survives `JSON.stringify`.
  */
 export const normalize_diff_expanded = (
 	ranges: ReadonlyArray<DiffExpandedRange>
@@ -1877,12 +1736,10 @@ const find_gaps = (
 };
 
 /**
- * Returns `expanded` normalized (see `normalize_diff_expanded`) and clamped
- * to the elided regions of `model` for `context_lines` — the lines an
- * `elide: 'expand'` render of it would show as rows from `expanded`, plus
- * any it counts because the source holds no rows for them. A region of
- * unknown length (after a patch's last hunk) keeps every line past its
- * start.
+ * Returns `expanded` normalized (see `normalize_diff_expanded`) and clamped to
+ * the elided regions of `model` for `context_lines`. The result keeps lines the
+ * source holds no rows for, which render as a count. A region of unknown
+ * length, after a patch's last hunk, keeps every line past its start.
  */
 export const clamp_diff_expanded = (
 	model: DiffRowSource,
@@ -1911,9 +1768,9 @@ const to_expand_step = (step: number | undefined): number =>
 	step !== undefined && step >= 1 ? Math.floor(step) : DIFF_EXPAND_STEP;
 
 /**
- * Returns the lines an expand control reveals in a hidden region of `b`
- * lines `start` through `end` — what `CodeDiff` adds to its `expanded` on a
- * click, from the count row's `data-b-start` and `data-b-end`.
+ * Returns the lines an expand control reveals, to add to `expanded` when it's
+ * clicked. The control's count row gives the hidden region as `data-b-start`
+ * and `data-b-end`.
  *
  * @param start - the region's first `b` line
  * @param end - the region's last `b` line
@@ -1932,13 +1789,8 @@ export const diff_expand_range = (
 	return { start, end };
 };
 
-/**
- * Options for `diff_expand_line_range`.
- */
 export interface DiffExpandLineOptions {
-	/**
-	 * @default 3
-	 */
+	/** @default 3 */
 	context_lines?: number;
 	/**
 	 * The window's size — see `RenderDiffModelOptions.expand_step`.
@@ -1949,12 +1801,11 @@ export interface DiffExpandLineOptions {
 }
 
 /**
- * Returns the lines to reveal so an `elide: 'expand'` render shows `line`
- * of `side` with context: a window of `expand_step` lines centered on it,
- * kept inside the run of rows holding it. `null` when no elided row has the
- * line — it's in a hunk, out of range, not an integer, or among lines the
- * source holds no rows for. `CodeDiff`'s `scroll_to_line` reveals this
- * window before scrolling.
+ * Returns the lines to reveal so an `elide: 'expand'` render shows `line` of
+ * `side` with context: a window of `expand_step` lines centered on it, shifted
+ * or shortened to stay inside the run of rows holding it. `null` when there's
+ * nothing to reveal: the line is in a hunk, out of range, or among lines the
+ * source holds no rows for. It doesn't know what's already in `expanded`.
  */
 export const diff_expand_line_range = (
 	model: DiffRowSource,
@@ -1980,15 +1831,11 @@ export const diff_expand_line_range = (
 	return null;
 };
 
-/**
- * A piece of a whole-document render, as `render_diff_segments` returns it.
- * Rendering each with its own `{@html}`, keyed by `key`, lets an expansion
- * replace only the segments it changes.
- */
+/** A piece of a whole-document render, as `render_diff_segments` returns it. */
 export interface DiffSegment {
 	/**
-	 * Names the segment's rows: from renders of one source with the same
-	 * options apart from `expanded`, equal keys are equal segments.
+	 * Identifies the segment. Among renders of one source with the same options
+	 * apart from `expanded`, equal keys are equal segments.
 	 */
 	readonly key: string;
 	/**
@@ -1997,24 +1844,17 @@ export interface DiffSegment {
 	 * `'elided'` region or the hidden part of one, rendered as `elide` says.
 	 */
 	readonly kind: 'hunk' | 'rows' | 'elided';
-	/**
-	 * The first row, an index into `DiffRowSource.lines`.
-	 */
+	/** The first row, an index into `DiffRowSource.lines`. */
 	readonly start: number;
-	/**
-	 * The row after the last; equal to `start` for lines with no rows.
-	 */
+	/** The row after the last; equal to `start` for a count row without controls. */
 	readonly end: number;
 	readonly html: string;
 }
 
-/**
- * Options for `render_diff_segments`.
- */
 export interface RenderDiffSegmentsOptions extends RenderDiffModelOptions {
 	/**
-	 * Side-by-side cells, as `render_diff_model_split_html` draws them, rather
-	 * than unified rows.
+	 * Whether to render side-by-side cells, as `render_diff_model_split_html`
+	 * does, instead of unified rows.
 	 *
 	 * @default false
 	 */
@@ -2037,9 +1877,10 @@ const render_expand_button = (direction: DiffExpandDirection, count: number): st
 
 /**
  * Renders the count row of the hidden rows `[start, end)` of an elided run,
- * with its expand controls: down from the rows above and up from the rows
- * below — both when the hidden rows are the whole file, as in an unchanged
- * one — and all, alone for hidden rows no more than a step.
+ * with its expand controls. Hidden rows no more than a step get only expand-all.
+ * Otherwise there's also a down when rows come before them and an up when rows
+ * come after, or both when the hidden rows are the whole file, as in an
+ * unchanged one.
  */
 const render_expand_row = (
 	lines: ReadonlyArray<DiffLine>,
@@ -2059,28 +1900,27 @@ const render_expand_row = (
 };
 
 /**
- * Renders a `DiffModel` (or any `DiffRowSource`) whole, as
- * `render_diff_model_unified_html` or, with `split`,
- * `render_diff_model_split_html` does, but in pieces whose HTML joins to
- * that render: each hunk, each elided region, and with `elide: 'expand'`
- * each run of revealed rows and each count row between them.
+ * Renders a diff whole, in keyed pieces that join to the HTML of
+ * `render_diff_model_unified_html`, or with `split` of
+ * `render_diff_model_split_html`. Each hunk is a segment, and so is each elided
+ * region or piece of one, such as a run of revealed rows or a count row.
  *
- * A component renders each segment with its own keyed `{@html}`, so an
- * expansion replaces the segments it changes and leaves the rest of the DOM
- * alone; the split view's segments are cells of one flat grid, its count
- * rows spanning both columns. Pass the last render's segments as `previous`
- * — of the same source with the same options apart from `expanded` — and
- * segments with the same key are reused rather than rendered, and runs of
- * revealed rows keep their old bounds as cuts, so revealing lines next to a
- * run renders only those lines as a new segment.
+ * A component that renders each segment with its own keyed `{@html}` replaces
+ * only the segments an expansion changes. The split view's segments have to
+ * stay children of one two-column grid.
  *
- * A count row with expand controls is
- * `<div class="diff_skip diff_expand" data-b-start data-b-end>` naming the
- * hidden `b` lines, holding a `<button data-expand>` per `DiffExpandDirection`
- * it offers, labeled for assistive tech; `diff_expand_range` says what a
- * control reveals. Lines of an elided region the source holds no rows for
- * render as a count row with no controls in every mode but `'omit'`, which
- * counts the whole region in one row.
+ * Pass the last render's segments as `previous` to reuse the ones whose keys
+ * recur instead of rendering them. They have to come from the same source with
+ * the same options apart from `expanded`, which isn't checked. Runs of revealed
+ * rows keep the bounds they had, so newly revealed lines are segments of their
+ * own.
+ *
+ * An expand control is a `<button data-expand>` whose value is a
+ * `DiffExpandDirection`. It's inside a count row,
+ * `<div class="diff_skip diff_expand">`, whose `data-b-start` and `data-b-end`
+ * are the hidden `b` lines. On a click, add what `diff_expand_range` returns for
+ * them to `expanded`. Lines the source holds no rows for are a count row with
+ * no controls, except that `'omit'` counts the whole region in one row.
  */
 export const render_diff_segments = (
 	model: DiffRowSource,
@@ -2217,11 +2057,10 @@ const render_model = (
 };
 
 /**
- * Renders a `DiffModel` (or any `DiffRowSource`) as unified-diff rows,
- * whole: the hunks' rows (see `render_diff_unified_rows_html`) with the
- * unchanged regions between them elided as `elide` says. Returns rows only —
- * the caller owns the `<div class="code_diff">` wrapper (`CodeDiff.svelte`
- * does this).
+ * Renders a diff whole as unified-view HTML: the hunks' rows, as
+ * `render_diff_unified_rows_html` draws them, and the unchanged regions around
+ * them as `elide` says. The caller supplies the wrapper,
+ * `<div class="code_diff">`.
  */
 export const render_diff_model_unified_html = (
 	model: DiffRowSource,
@@ -2229,11 +2068,11 @@ export const render_diff_model_unified_html = (
 ): string => render_model(model, options, false);
 
 /**
- * Renders a `DiffModel` (or any `DiffRowSource`) as side-by-side cells,
- * whole — the split-view sibling of `render_diff_model_unified_html`. Elided
- * regions span both columns, with their rows in a nested `.diff_split_rows`
- * grid. The caller owns the `<div class="code_diff split">` grid wrapper
- * (`CodeDiff.svelte` with `split`).
+ * Renders a diff whole as side-by-side HTML, the split-view sibling of
+ * `render_diff_model_unified_html`. A `<details>` or a count row is one element
+ * among the cells, to span both columns, and a `<details>` nests its rows in a
+ * `.diff_split_rows` grid. The caller supplies the wrapper,
+ * `<div class="code_diff split">`.
  */
 export const render_diff_model_split_html = (
 	model: DiffRowSource,
@@ -2250,11 +2089,10 @@ const create_model_from_texts = (a: string, b: string, options: RenderDiffOption
 };
 
 /**
- * Generates syntax-highlighted unified-diff rows for two versions of a
- * source text — `create_diff_side` for each, `create_diff_model`, then
- * `render_diff_model_unified_html`. Both sides are lexed as whole documents,
- * so multi-line constructs highlight correctly. To reuse a side across
- * diffs, or to supply the diff's lines, build the model directly.
+ * Renders the diff of two texts whole as unified-view HTML (see
+ * `render_diff_model_unified_html`). To reuse a lexed text across diffs, or to
+ * supply the diff's lines, build the model with `create_diff_side` and
+ * `create_diff_model`.
  */
 export const render_diff_unified_html = (
 	a: string,
@@ -2263,9 +2101,8 @@ export const render_diff_unified_html = (
 ): string => render_diff_model_unified_html(create_model_from_texts(a, b, options), options);
 
 /**
- * Generates syntax-highlighted side-by-side diff cells for two versions of a
- * source text — the split-view sibling of `render_diff_unified_html`, through
- * `render_diff_model_split_html`.
+ * Renders the diff of two texts whole as side-by-side HTML, the split-view
+ * sibling of `render_diff_unified_html`.
  */
 export const render_diff_split_html = (
 	a: string,
@@ -2283,11 +2120,9 @@ export interface DiffHighlightRow {
 }
 
 /**
- * Sets the `diff_highlight` class on every rendered row under `root` to match
- * `highlight`, as the renderers' `highlight` option would have — so a
- * highlight change touches only classes, not the rows, keeping opened
- * elisions open and the rows' identity stable. Rows are found by their
- * `data-a` / `data-b` attributes.
+ * Sets the `diff_highlight` class on the rows under `root` to match
+ * `highlight`, as the renderers' `highlight` option would, without rendering
+ * them again. Rows are found by their `data-a` and `data-b` attributes.
  *
  * @mutates root - toggles the `diff_highlight` class on its rows
  */

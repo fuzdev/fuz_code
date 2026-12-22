@@ -1,23 +1,21 @@
-<script lang="ts">
-	/**
-	 * A `<textarea>` with live syntax highlighting via the CSS Custom Highlight API.
-	 *
-	 * The text is rendered twice: an editable, visually-transparent `<textarea>`
-	 * on top, and a backdrop `<pre>` mirror underneath whose text node receives
-	 * the highlight ranges. The two share identical box metrics so characters line
-	 * up exactly, and the backdrop is scroll-synced to the textarea.
-	 *
-	 * Drops in for a plain `<textarea>` under fuz_css: the wrapper carries the
-	 * same flow margin a bare textarea gets, so spacing below it is unchanged.
-	 *
-	 * **Minimal by design**: this is a highlighted input, not a full editor. It
-	 * does not provide line numbers, tab-to-indent, auto-resize, or undo handling
-	 * — compose those on top via the spread `...rest` props and `bind:value`.
-	 *
-	 * **Experimental** — the Highlight API has limited browser support and cannot
-	 * render font-weight/font-style. Requires importing `theme_highlight.css`.
-	 */
+<!--
+@component
+A `<textarea>` with live syntax highlighting, by the
+[CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API).
+Where the API is missing, the text is unstyled. Import `theme_highlight.css`.
+Needs fuz_css.
 
+The `<textarea>` has transparent text, over a backdrop `<pre>` that shows the same text
+highlighted and follows its scrolling. The backdrop's box copies fuz_css's textarea styles, so
+padding or a font set on the `<textarea>` alone misaligns the two.
+
+It's a highlighted input and not an editor: line numbers, tab-to-indent, and auto-resize are
+left to the caller. Remaining props go on the `<textarea>`.
+
+Experimental.
+-->
+
+<script lang="ts">
 	import type { SvelteHTMLElements } from 'svelte/elements';
 
 	import { syntax_styler_global } from './syntax_styler_global.ts';
@@ -34,19 +32,23 @@
 		/** The editable source code. Bindable. */
 		value?: string;
 		/**
-		 * Language identifier (e.g. 'ts', 'css', 'svelte'). `null` disables
-		 * styling; `undefined` falls back to the default ('svelte').
+		 * The id or alias of a language registered in `syntax_styler`, such as
+		 * `'ts'`, also set as the wrapper's `data-lang` attribute. `null` leaves the
+		 * text unstyled, and so does an unregistered id, which logs an error in DEV.
+		 *
+		 * @default 'svelte'
 		 */
 		lang?: string | null;
-		/** Custom `SyntaxStyler` instance (defaults to the global one). */
+		/**
+		 * Custom `SyntaxStyler` instance, e.g. with different languages registered.
+		 *
+		 * @default syntax_styler_global
+		 */
 		syntax_styler?: SyntaxStyler;
 		/**
-		 * Attributes for the wrapper `<div>` — the layout box that the textarea
-		 * fills and `resize` grows. Use it for sizing/layout classes, `style`,
-		 * `id`, or container-level handlers. Its `class` is merged with the
-		 * internal `code_textarea` class; `data-lang` stays component-controlled.
-		 * (`...rest` spreads onto the `<textarea>`; the backdrop `<pre>` is
-		 * internal and intentionally not exposed.)
+		 * Attributes for the wrapper `<div>` around the textarea and its backdrop,
+		 * such as layout classes. Its `class` adds to the component's own, and its
+		 * `data-lang` is ignored in favor of `lang`.
 		 */
 		wrapper_attrs?: SvelteHTMLElements['div'];
 	} = $props();

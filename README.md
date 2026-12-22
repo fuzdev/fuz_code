@@ -158,6 +158,7 @@ Add a language by writing a `SyntaxLang` lexer and registering it with
 - [code.fuz.dev/docs](https://code.fuz.dev/docs) -
   [usage](https://code.fuz.dev/docs/usage),
   [samples](https://code.fuz.dev/docs/samples),
+  [diff](https://code.fuz.dev/docs/diff),
   [textarea](https://code.fuz.dev/docs/textarea),
   [benchmark](https://code.fuz.dev/docs/benchmark), and
   [API](https://code.fuz.dev/docs/api)
@@ -188,7 +189,7 @@ is recommended for most use cases.
 <CodeHighlight content={code} mode="auto" />
 <!-- force HTML mode -->
 <CodeHighlight content={code} mode="html" />
-<!-- force ranges mode (requires browser support) -->
+<!-- the same as "auto": ranges where supported, HTML otherwise -->
 <CodeHighlight content={code} mode="ranges" />
 ```
 

@@ -103,6 +103,7 @@ src/
 │   ├── lexer.snippet_prefix.test.ts # svelte/markup/md `snippet_prefix` guesses
 │   ├── pathological.ts         # adversarial input generators (tests + benchmark)
 │   ├── svelte_preprocess_fuz_code.test.ts
+│   ├── svelte_preprocess_fuz_code.diff.test.ts
 │   ├── highlight_manager.test.ts
 │   └── fixtures/               # samples/, diff/ (a/b pairs), patch/ (a/b + real git patches), generated/, helpers.ts, check.test.ts, update.task.ts
 └── routes/                     # docs site
@@ -285,8 +286,8 @@ those. `CodeDiff` with `'expand'` renders each segment in a keyed
 `{#each}` with its own `{@html}` (the split view's cells and count rows
 stay children of the one grid), wires the buttons with one delegated
 click listener on its root, and moves focus to the replacing control
-(or, when the region is all revealed, the nearest other count row's,
-else the root with `tabindex="-1"`). The server render includes the
+(or, when the region is all revealed, the next count row's, else the
+previous one's, else the root with `tabindex="-1"`). The server render includes the
 buttons, inert until hydration, so the hydrated markup is the server's.
 
 Within a change (a run of removes and the adds after it), lines pair by
@@ -396,7 +397,8 @@ one row, so there is no column to scroll as a unit.
   `CodeDiff.svelte`
 - `a_line_count`, `b_line_count`, `patch_context` - with `hunks`, the
   source's hints (ignored otherwise, so they can stay set across the
-  upgrade); hints the hunks contradict count as unknown
+  upgrade); when the hunks contradict any of them, all three
+  count as unknown
 - `split` - side by side instead of unified; the split view always wraps
 - `lang`, `syntax_styler`, `children` - as on `Code`
 - `context_lines`, `elide`, `intraline`, `line_numbers`, `max_cost`,
@@ -415,7 +417,7 @@ one row, so there is no column to scroll as a unit.
   spread onto the `<div>`
 
 **`svelte_preprocess_fuz_code`** finds `Code` usages whose `content` is
-statically known (strings and ternary chains, resolved through module-level
+statically known (strings and ternary chains, resolved through top-level
 bindings) and rewrites them to `dangerous_raw_html`. It does the same for
 `CodeDiff` usages whose `a` and `b` are static strings: `a` becomes
 `dangerous_raw_html` and `b` is removed. The props that shape the rows must

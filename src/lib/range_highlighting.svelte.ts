@@ -6,9 +6,8 @@ import type { SyntaxStyler } from './syntax_styler.ts';
 import { HighlightManager, supports_css_highlight_api } from './highlight_manager.ts';
 
 /**
- * Reactive inputs for `RangeHighlighting`. All values are getters so the
- * class can track the consuming component's reactive state across the call
- * boundary (the Svelte 5 getter-injection pattern).
+ * The inputs of `RangeHighlighting`. The ones that can change are getters, so
+ * that it tracks the component's reactive state.
  */
 export interface RangeHighlightingOptions {
 	/** The element whose first text node receives the highlight ranges. */
@@ -18,23 +17,29 @@ export interface RangeHighlightingOptions {
 	 * textarea backdrop includes its trailing newline here too).
 	 */
 	text: () => string;
-	/** Language id; `null` disables highlighting. */
+	/**
+	 * Language id. `null` disables highlighting, and so does an unregistered id,
+	 * which logs an error in DEV.
+	 */
 	lang: () => string | null;
-	/** The syntax styler whose registered languages back `lang` lookups. */
 	syntax_styler: () => SyntaxStyler;
-	/** Extra gate — ranges are only applied when this returns true. Defaults to always-on. */
+	/**
+	 * Whether to highlight at all. Returning `false` clears the ranges.
+	 *
+	 * @default () => true
+	 */
 	enabled?: () => boolean;
-	/** Component name used in DEV warnings. */
+	/** The component's name, for the error logged in DEV. */
 	dev_label: string;
 }
 
 /**
- * Wires up CSS Custom Highlight API range highlighting for a single element's
- * text node, shared by `CodeHighlight` and `CodeTextarea`. Creates a
- * `HighlightManager`, memoizes tokenization, applies/clears ranges in an effect,
- * emits DEV warnings for unsupported languages, and tears down on destroy.
+ * Highlights an element's text node with a `HighlightManager` for the life of a
+ * component, following its reactive inputs. Where the CSS Custom Highlight API
+ * is missing, it applies no ranges.
  *
- * Must be constructed during component initialization (it uses `$effect`/`onDestroy`).
+ * Must be constructed during component initialization, since it uses `$effect`
+ * and `onDestroy`.
  */
 export class RangeHighlighting {
 	readonly #options: RangeHighlightingOptions;
@@ -46,12 +51,16 @@ export class RangeHighlighting {
 		return lang !== null && this.#options.syntax_styler().has_lang(lang);
 	});
 
+	/**
+	 * Whether `lang` is `null` or unregistered. It doesn't reflect `enabled` or
+	 * whether the browser has the API.
+	 */
 	readonly highlighting_disabled: boolean = $derived.by(
 		() => this.#options.lang() === null || !this.#language_supported
 	);
 
 	// lex once per (text, lang) change -- memoized so unrelated reactivity doesn't
-	// trigger a full re-lex (`! safe bc of `highlighting_disabled`); copied, since the
+	// trigger a full re-lex (`!` is safe because of `highlighting_disabled`); copied, since the
 	// effect reads it after other instances may have lexed
 	readonly #range_lexed = $derived.by(() => {
 		if (!this.#manager || !this.#is_enabled() || this.highlighting_disabled) return null;

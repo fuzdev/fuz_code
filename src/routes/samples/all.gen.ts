@@ -37,7 +37,7 @@ export const gen: Gen = {
 			});
 		}
 
-		// Sort using sample_langs order (simple to complex)
+		// Sort by language in `sample_langs` order
 		samples.sort((a, b) => {
 			const a_lang_index = sample_langs.indexOf(a.lang as any);
 			const b_lang_index = sample_langs.indexOf(b.lang as any);
