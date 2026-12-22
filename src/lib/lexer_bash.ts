@@ -16,47 +16,30 @@ import {
 /**
  * Bash/shell lexer.
  *
- * Emits: `shebang`, `comment`, `string` (double-quoted strings are containers
- * whose `$`-expansions nest as `variable`/`command_substitution`), `keyword`,
- * `builtin`, `boolean`, `number`, `variable`, `command_substitution` (a
- * container), `function`, `file_descriptor`, `operator`, `punctuation`, plus
- * heredocs (`heredoc` container + `heredoc_delimiter`).
+ * Scope: the bash family. POSIX sh is lexed as bash. Shells with their own
+ * syntax (fish, PowerShell) are out of scope.
  *
- * Notable behavior:
- * - command substitution is recognized in both `$(…)` and legacy backtick
- *   form; both are `command_substitution` containers with an ordinary-bash
- *   interior.
- * - arithmetic expansion `$((…))` is recognized as distinct from command
- *   substitution `$(…)`; its `$((`/`))` are punctuation and the interior lexes
- *   as ordinary bash (numbers, `$vars`, and general operators fall out
- *   naturally — no dedicated arithmetic token types).
- * - heredocs match any delimiter, honor `<<-`, and support quoted (no
- *   expansion) vs unquoted (expanded) bodies; multiple heredocs redirected on
- *   one line are queued and their bodies consumed in order.
- * - `${…}` parameter expansion spans balanced braces — nested expansions
- *   (`${a:-${b}}`) and quoted `}`s stay inside the one `variable` token.
+ * Substitution interiors (`$(…)`, `$((…))`, and backticks) lex as ordinary bash, with no token
+ * types of their own for arithmetic. A `<<` starts a heredoc even in arithmetic. `${…}` is one
+ * `variable` token however its braces nest. Double-quoted strings and heredocs are containers for
+ * the expansions inside them. A heredoc with a quoted delimiter has none, and backticks in a
+ * heredoc aren't recognized.
  *
- * Word classification (keyword/builtin/boolean) is a context-free `Map`
- * lookup.
+ * Keywords, builtins, and booleans are recognized by the word alone, not by its
+ * position: `done` in `echo done` is a keyword.
  *
- * Nesting (`$(…)`/`$((…))`/backtick interiors, double-quoted string bodies,
- * unquoted heredoc bodies) runs on an explicit pooled frame stack, so
- * arbitrarily deep input tokenizes fully without touching the JS call stack.
+ * Nesting runs on an explicit frame stack (`BashFrame`), so arbitrarily deep
+ * input tokenizes fully without touching the JS call stack.
  *
- * Scope: the bash family — registered as `sh`, with `bash`/`shell` as
- * aliases. POSIX sh is a syntactic subset of bash for styling purposes
- * (everything sh scripts use — `$(…)`, `$((…))`, backticks, heredocs, `${…}`
- * — is shared syntax), and bash-only forms don't occur in sh input. Shells
- * with their own syntax (fish, PowerShell) are out of scope.
+ * `$(…)`/`$((…))` interiors discover their own closing delimiter during real
+ * tokenization (nothing is prescanned), so a `)` that is escaped or inside a
+ * comment, string, or heredoc body never ends a substitution early. The unmatched
+ * one of a `case` pattern does (`$(case $x in a) …`). A malformed interior that
+ * consumes the closing `)` (say an unterminated string) extends the substitution
+ * past it, editor-style.
  *
- * Resilience: unterminated single-line constructs stop at the line boundary;
- * unterminated strings, command substitutions, and heredocs extend to the
- * window end. `$(…)`/`$((…))` interiors discover their own closing delimiter
- * during real tokenization (nothing is prescanned), so a `)` inside a comment,
- * string, or heredoc body never ends a substitution early. The tradeoff is
- * that damage propagates rather than being contained: a malformed interior
- * that consumes the closing `)` (say an unterminated string) extends the
- * substitution past it, editor-style.
+ * Resilience: unterminated strings, substitutions, and heredocs extend to the
+ * window end.
  *
  * @module
  */
@@ -102,8 +85,10 @@ WORDS.set('function', K_KEYWORD | F_FUNCTION);
 
 const WORD_INDEX = new WordIndex(WORDS);
 
-// `$`-followed single-char special variables (`$@ $# $? $$ $! $* $-`); digits
-// are handled by the `$word` scan
+/**
+ * `$`-followed single-char special variables (`$@ $# $? $$ $! $* $-`); digits
+ * are handled by the `$word` scan.
+ */
 const SPECIAL_VAR: Set<number> = new Set([33, 64, 35, 36, 42, 63, 45]);
 
 const skip_blank = (text: string, from: number, end: number): number => {
@@ -112,9 +97,10 @@ const skip_blank = (text: string, from: number, end: number): number => {
 	return i;
 };
 
-// index of the next `\n` at or after `i` (or `end`) — for stepping between
-// heredoc lines. Distinct from `scan_to_line_end`, which stops *before* a
-// trailing `\r` and is used for single-line token boundaries.
+/**
+ * Index of the next `\n` at or after `i` (or `end`), for stepping between lines.
+ * `scan_to_line_end` stops *before* a trailing `\r` instead.
+ */
 const line_end_of = (text: string, i: number, end: number): number => {
 	const nl = text.indexOf('\n', i);
 	return nl === -1 || nl >= end ? end : nl;
@@ -146,9 +132,8 @@ const scan_bash_number = (text: string, i: number, end: number): number => {
 };
 
 /**
- * Skips a `'` or `"` quoted span (for the `${…}` balance scan), returning the
- * index after the closing quote or the window end. Single quotes are literal;
- * double quotes honor `\` escapes.
+ * Skips a `'` or `"` quoted span, returning the index after the closing quote or
+ * the window end. Single quotes are literal; double quotes honor `\` escapes.
  */
 const skip_bash_quote = (text: string, from: number, end: number, quote: number): number => {
 	let i = from + 1;
@@ -224,17 +209,6 @@ const scan_dollar_var = (l: Lexer, i: number, to: number): number => {
 	return i + 1; // bare `$`
 };
 
-// Explicit-stack driver for nested constructs (`$(…)`/`$((…))`/backtick
-// substitution interiors, double-quoted string bodies, and unquoted heredoc
-// bodies). Every frame is a window scan — a substitution pushes a frame rather
-// than recursing on the JS call stack, so arbitrarily deep input tokenizes
-// fully without overflowing; the deep-nesting tests exercise this to thousands
-// of levels. String and heredoc bodies are cheaper than a frame: they scan
-// inline, and when one is interrupted by a substitution the window frame
-// records a *submode* so the resume finishes the body before returning to the
-// main scan. Frames are pooled across a single `lex_bash` run (`stack` only
-// grows, never shrinks) to keep deep nesting allocation-free after warmup.
-
 // a window frame's suspended mid-construct scan
 const S_NONE = 0;
 const S_DQUOTE = 1; // mid-`"…"` body, suspended at a substitution
@@ -243,14 +217,16 @@ const S_HEREDOC = 2; // mid-heredoc body, suspended at a substitution
 // how a completed frame finalizes into the frame beneath it
 const R_ROOT = 0; // top-level window — nothing beneath it
 const R_CMDSUB = 1; // `$(…)` interior → emit `)`, close the container, advance
-const R_ARITH = 2; // `$((…))` interior → emit `))`, advance
+const R_ARITH = 2; // `$((…))` interior → emit the second `)`, advance
 const R_BACKTICK = 3; // backtick interior → emit the closing backtick, close, advance
 
 /**
- * One suspended window scan on the explicit stack, carrying the per-window
- * scan state (cursor, `function` keyword tracking, the pending-heredoc queue)
- * plus the submode of an interrupted string/heredoc body. `ret`/`ret_a`
- * describe how the frame finalizes into the one beneath it when it completes.
+ * One suspended window scan on the explicit stack. A substitution pushes a frame
+ * for its interior rather than recursing on the JS call stack. String and
+ * heredoc bodies don't take one: they scan inline, and when a substitution
+ * interrupts one, the frame records it as a submode (`sub`), which the resume
+ * finishes before the main scan. `ret`/`ret_a` describe how the frame finalizes
+ * into the one beneath it when it completes.
  */
 interface BashFrame {
 	/** Scan cursor. */
@@ -284,9 +260,7 @@ interface BashFrame {
 	/**
 	 * Self-discovery terminator for the window: the char code that ends it
 	 * (`)` for `$(…)`/`$((…))` interiors), or 0 when the window's end was known
-	 * at push time. The frame finds its own end during real tokenization —
-	 * strings, comments, and heredoc bodies consume their delimiter chars
-	 * inside their token scans, so only a real closing delimiter terminates.
+	 * at push time.
 	 */
 	term: number;
 	/**
@@ -303,7 +277,7 @@ interface BashFrame {
 
 interface BashMachine {
 	l: Lexer;
-	/** Frame pool doubling as the stack; frames above `sp` are dormant. */
+	/** Frame pool doubling as the stack; frames at `sp` and above are dormant. */
 	stack: Array<BashFrame>;
 	sp: number;
 }
@@ -369,8 +343,7 @@ const mac_push_window = (
  * `i`: emits the opening events and pushes the interior window frame, which
  * discovers its own closing delimiter. The caller must suspend (write back its
  * state and return `false`); the driver's finalize emits the trailing
- * punctuation and advances the caller past it. The `i + 2 < to` guard keeps
- * the arithmetic lookahead inside the window.
+ * punctuation and advances the caller past it.
  */
 const mac_push_dollar_paren = (mac: BashMachine, i: number, to: number): void => {
 	const l = mac.l;
@@ -450,20 +423,17 @@ interface PendingHeredoc {
 }
 
 /**
- * Scans a heredoc body from `j` toward `frame.to`, emitting `$`-variable leaves
- * (unquoted bodies only) and discovering the closing-delimiter line in the same
- * forward pass. There is no prescan for the close: the scan suspends at the
- * first `$(…)` it meets (returning the bitwise complement of its position), so
- * deeply `$(…)`-nested heredocs stay linear instead of re-scanning overlapping
- * suffixes.
+ * Scans the body of the heredoc in `frame`'s `hd_*` fields from `j` toward
+ * `frame.to`, emitting `$`-variable leaves (unquoted bodies only) and looking for
+ * the closing-delimiter line in the same forward pass. A prescan for it would
+ * make nested heredocs quadratic. `j` may be mid-line, on a resume past a
+ * substitution.
  *
- * Reads `frame.hd_delim`/`hd_quoted`/`hd_inline`. `j` may be mid-line (a resume
- * past a substitution) — a closing line is recognized only at a real line
- * start, so the current line finishes first. On the close line, records
- * `frame.hd_delim_start`/`hd_delim_end`/`hd_resume` and returns the body end
- * (the close line's start). On a `$(` substitution, returns the bitwise
- * complement of its position. When unterminated, records `hd_delim_start = -1`,
- * `hd_resume = frame.to`, and returns `frame.to`.
+ * - On the close line, records `frame.hd_delim_start`/`hd_delim_end`/`hd_resume`
+ *   and returns the body end (the close line's start).
+ * - On a `$(` substitution, returns the bitwise complement of its position.
+ * - When unterminated, records `hd_delim_start = -1`, `hd_resume = frame.to`, and
+ *   returns `frame.to`.
  */
 const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 	const { text } = l;
@@ -475,8 +445,8 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 		const le = line_end_of(text, i, to);
 		// the line's content excludes a trailing `\r` (CRLF)
 		const content_end = le > i && text.charCodeAt(le - 1) === 13 ? le - 1 : le;
-		// a closing line is (optional blanks) + `delim` + (only blanks) — checked
-		// only at a real line start, so a mid-line resume finishes its line first
+		// a closing line is checked for only at a real line start, so a mid-line
+		// resume finishes its line first
 		if (i === 0 || text.charCodeAt(i - 1) === 10) {
 			// `<<-` allows the close delimiter to be blank-indented; plain `<<`
 			// requires it at column 0. Either way the delimiter must be the whole
@@ -617,15 +587,12 @@ const run_bash_sub = (mac: BashMachine, frame: BashFrame): boolean => {
 };
 
 /**
- * Runs (or resumes) a window frame — the core per-token scan. Maintains the
- * per-window queue of pending heredocs (redirected on the current line, bodies
- * consumed at the next newline). String and heredoc bodies scan inline; one
- * interrupted by a substitution records its submode, suspends, and is finished
- * by the `run_bash_sub` resume. Returns `true` when the window completes —
- * fully consumed, or terminated at its self-discovered `frame.term` delimiter
- * (position recorded in `frame.ret_a`) — or `false` after pushing a
- * substitution-interior frame, which the driver runs before resuming this
- * frame.
+ * Runs (or resumes) a window frame — the core per-token scan. The bodies of the
+ * heredocs that `lex_bash_heredoc_start` queues are consumed in order at the
+ * next newline. Returns `true` when the window completes — fully consumed, or
+ * terminated at its self-discovered `frame.term` delimiter (position recorded in
+ * `frame.ret_a`) — or `false` after pushing a substitution-interior frame, which
+ * the driver runs before resuming this frame.
  */
 const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 	const l = mac.l;
@@ -1000,7 +967,7 @@ const run_bash = (mac: BashMachine): void => {
 	}
 };
 
-// machines kept between calls, frames and all (see `lexer_ts.ts`)
+/** Machines kept between calls, frames and all, as `ts_machines` in `lexer_ts.ts` are. */
 const bash_machines: Array<BashMachine> = [];
 
 const lex_bash = (l: Lexer): void => {
@@ -1018,11 +985,7 @@ const lex_bash = (l: Lexer): void => {
 };
 
 /**
- * The shell (bash-family) language registration for the lexer engine.
- *
- * Registered as `sh`; `bash` and `shell` alias it: POSIX sh is a syntactic
- * subset of bash for styling purposes, and the bash-only constructs this
- * lexer additionally recognizes don't occur in sh input, so running it on sh
- * scripts is exact. There is no separate sh lexer.
+ * The bash family of shells, registered as `sh`, `bash`, and `shell`. POSIX sh is
+ * lexed as bash.
  */
 export const lexer_bash: SyntaxLang = { id: 'sh', aliases: ['bash', 'shell'], lex: lex_bash };

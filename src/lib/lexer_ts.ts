@@ -21,14 +21,12 @@ import {
 /**
  * TypeScript/JavaScript lexer.
  *
- * Disambiguation rests on three rules: previous-token tracking separates a
- * regex literal from division, template literals nest their `${…}`
- * interpolations, and matching is position-major (a string wins over a comment
- * that opens inside it).
+ * A `/` is a regex literal or division by the token before it. Only that one is
+ * looked at, so a `/` after any `)` is division, even in `if (a) /b/.test(c)`.
  *
- * Nesting (template interpolations, generic argument lists, `: type`
- * annotations) runs on an explicit pooled frame stack, so arbitrarily deep
- * input tokenizes fully without touching the JS call stack.
+ * Nesting (template interpolations, generic argument lists, types) runs on an
+ * explicit frame stack (`TsFrame`), so arbitrarily deep input tokenizes fully
+ * without touching the JS call stack.
  *
  * Type positions: a `:` is an annotation or an operator by where it is. The
  * machine tracks the bracket level it is in (block, object literal, parens,
@@ -37,15 +35,15 @@ import {
  * `case x:` and labels are not. The type then lexes in type mode and ends at
  * the first token that can't continue it. A type alias's body and the tail of
  * an `as` assertion lex the same way. It is a heuristic over tokens, not a
- * parse: a name alone on its line before a `:` reads as a label.
+ * parse: at statement level, a name that is first on its line before a `:` reads
+ * as a label.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
  * templates, block comments, and interpolations extend to end of window.
  * Interpolation bodies discover their own closing `}` during real tokenization
  * (nothing is prescanned), so constructs that contain a `}` — regex literals,
- * strings, comments — never end an interpolation early. The tradeoff is that
- * damage propagates rather than being contained: a malformed interior that
- * consumes the closing `}` (say an unterminated block comment) extends the
+ * strings, comments — never end an interpolation early. A malformed interior
+ * that consumes the closing `}` (say an unterminated block comment) extends the
  * interpolation past it, editor-style.
  *
  * @module
@@ -126,8 +124,9 @@ const F_CLASS_CTX = 16; // puts the lexer in a class-name context for the next i
 const F_AS = 32; // the next identifier is a type assertion
 const F_IMPORT = 64;
 const F_VALUE = 128; // value-like keyword — division follows, not a regex literal
-// lowercase-only builtins are reachable — capitalized ones are claimed by
-// `capitalized_identifier` first in the classification order
+// only the lowercase ones are ever a `builtin` token: a capitalized one is
+// classified by its case first, and its flag only keeps it from being a
+// `type_assertion` after `as`
 const F_BUILTIN = 256;
 const F_BLOCK_INTRO = 512; // a `{` after it opens a block, not an object literal
 const F_CASE = 1024; // the next `:` ends a `case`/`default` clause
@@ -160,8 +159,7 @@ const P_NONE = 0; // start / after operator, `{`, `(`, `[`, `,`, `;` — regex a
 const P_VALUE = 1; // after a value — `/` is division
 const P_DOT = 2; // after `.` member access — next word is a property, not a keyword
 
-// a `prev_code` that is no char: after `=>` or a keyword like `else`, where a
-// `{` opens a block
+/** A `prev_code` that is no char: after `=>` or a keyword like `else`, where a `{` opens a block. */
 const PC_BLOCK_INTRO = 3;
 
 // what a bracket level of a value window is, in the low bits of its entry in
@@ -180,17 +178,17 @@ const FF_CASE = 1; // a `case`/`default` whose `:` hasn't come
 const FF_CLASS_BODY = 2; // a `class`/`interface` whose body `{` hasn't come
 const FF_ALIAS = 4; // a `type` alias whose `=` hasn't come
 
-// bounded lookahead for heuristic scans (generics, arrow params)
+/**
+ * How far the heuristic scans (generics, arrow params and return types) look
+ * ahead, in chars. A construct longer than this isn't recognized.
+ */
 const MAX_SCAN = 600;
 
 /**
- * Monotonic next-occurrence caches for the heuristic-scan prechecks. Each
- * bounded scan can only succeed if its success char (`>` for generics, `)` for
- * arrow params) occurs within its `MAX_SCAN` window, so a cached native
- * `indexOf` probe skips scans that cannot succeed. The caches advance
- * monotonically through the document, so total probe work is O(n) — this is
- * what keeps angle/paren-dense pathological inputs linear instead of paying
- * `MAX_SCAN` per occurrence.
+ * The `advance_probe` caches of the heuristic scans. Each scan can only succeed
+ * if its success char (`>` for generics, `)` for arrow params) occurs within its
+ * `MAX_SCAN` window, so a probe for that char skips the scans that cannot, which
+ * angle- or paren-dense text would otherwise pay for at every occurrence.
  */
 interface TsScanCache {
 	next_gt: number;
@@ -203,7 +201,7 @@ const create_ts_scan_cache = (): TsScanCache => ({
 });
 
 /**
- * Scans a `'` or `"` string from `i`, returning the exclusive end.
+ * Scans a `'` or `"` string from `from`, returning the exclusive end.
  * Handles escapes and line continuations; unterminated stops at the newline.
  */
 const scan_ts_string = (text: string, from: number, end: number, quote: number): number => {
@@ -224,7 +222,7 @@ const scan_ts_string = (text: string, from: number, end: number, quote: number):
 	return end;
 };
 
-// the digit loops allow `_` only between two wanted digits
+/** Scans decimal digits, and any `_` before another digit, returning the exclusive end. */
 const scan_ts_decimal = (text: string, from: number, end: number): number => {
 	let j = from;
 	while (j < end) {
@@ -235,7 +233,7 @@ const scan_ts_decimal = (text: string, from: number, end: number): number => {
 	return j;
 };
 
-// `radix` is 16, 8, or 2
+/** The twin of `scan_ts_decimal` for a `radix` of 16, 8, or 2. */
 const scan_ts_radix = (text: string, from: number, end: number, radix: number): number => {
 	let j = from;
 	while (j < end) {
@@ -256,12 +254,8 @@ const scan_ts_radix = (text: string, from: number, end: number, radix: number): 
 
 /**
  * Scans a numeric literal from `i` (at a digit, or `.` before a digit),
- * returning the exclusive end. Handles hex/binary/octal, `_` separators,
- * exponents, and bigint `n` suffixes.
- *
- * The digit loops are top-level functions rather than closures made per
- * literal: closures allocate on every number, and measured slower on
- * number-dense input.
+ * returning the exclusive end, which can be past `end`. Handles
+ * hex/binary/octal, `_` separators, exponents, and bigint `n` suffixes.
  */
 const scan_ts_number = (text: string, i: number, end: number): number => {
 	if (text.charCodeAt(i) === 48) {
@@ -297,11 +291,10 @@ const scan_ts_number = (text: string, i: number, end: number): number => {
 /**
  * Finds the matching `>` for the `<` at `i` (generic argument lists), skipping
  * strings. Bounded by `MAX_SCAN`; returns -1 when unbalanced. Rejects at `;`
- * and at any unbalanced `)`/`}`/`]` — a generic argument list can contain
- * balanced groups (object types, tuples, parenthesized function types) but
- * never a stray closer, and without this reject the scan would run across
+ * and at any unbalanced `)`/`}`/`]` — without this the scan would run across
  * statement or interpolation boundaries and misread a later `>` as the match
- * (e.g. two comparisons in `a < b} ${c > (d)`).
+ * (e.g. two comparisons in `a < b} ${c > (d)`). The `;` rejects an object type
+ * with one inside too, and the `>` of a `=>` counts as a closer.
  */
 const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScanCache): number => {
 	const limit = i + MAX_SCAN < end ? i + MAX_SCAN : end;
@@ -330,7 +323,7 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 			group--;
 			j++;
 		} else if (c === 59) {
-			return -1; // `;` never appears in a generic argument list
+			return -1; // taken as the end of a statement
 		} else {
 			j++;
 		}
@@ -471,9 +464,7 @@ const is_annotated_name = (text: string, colon: number, statement: boolean): boo
 	return is_ident(before) || before === 44;
 };
 
-/**
- * Scans a multi-char operator at `i`, returning its length.
- */
+/** Scans a multi-char operator at `i`, returning its length. */
 const scan_operator = (text: string, i: number, end: number): number => {
 	const c = text.charCodeAt(i);
 	const c2 = i + 1 < end ? text.charCodeAt(i + 1) : 0;
@@ -522,14 +513,6 @@ const scan_operator = (text: string, i: number, end: number): number => {
 	}
 };
 
-// Explicit-stack driver for nested constructs (template interpolations,
-// generic argument lists, and `: type` annotations). Each construct pushes a
-// frame rather than recursing on the JS call stack, so arbitrarily deep input
-// tokenizes fully without overflowing — the deep-nesting tests exercise this
-// to thousands of levels. Frames are pooled across a single `lex_ts` run
-// (`stack` only grows, never shrinks) to keep deep nesting allocation-free
-// after warmup.
-
 const F_WINDOW = 0; // a window scan in progress
 const F_TEMPLATE = 1; // a template-literal body scan in progress
 
@@ -543,7 +526,8 @@ const R_TYPE_BARE = 6; // a type with no container (alias body, `as` tail) → a
 const R_TEMPLATE = 5; // a template literal in a window → advance past it
 
 /**
- * One suspended scan on the explicit stack. A window frame carries the full
+ * One suspended scan on the explicit stack. A nested construct pushes a frame
+ * rather than recursing on the JS call stack. A window frame carries the full
  * per-window scan state (cursor, previous-token category, contexts); a
  * template frame carries its body-scan cursor. `ret`/`ret_a`/`ret_b` describe
  * how the frame finalizes into the one beneath it when it completes.
@@ -563,10 +547,8 @@ interface TsFrame {
 	chunk_start: number;
 	/**
 	 * Self-discovery terminator for the window: the char code that ends it
-	 * (`}` for `${…}` interpolation bodies), or 0 when the window's end was
-	 * known at push time. The frame finds its own end during real tokenization
-	 * — strings, comments, and regexes consume their delimiter chars inside
-	 * their token scans, so only a real closing delimiter terminates.
+	 * (`}` for `${…}` interpolation bodies), or 0 when it has none and runs to
+	 * `to` or finds its end as a `self_type`.
 	 */
 	term: number;
 	/**
@@ -618,7 +600,7 @@ interface TsMachine {
 	 * `''` for none: see `SyntaxLang.lex_to_brace`.
 	 */
 	stop_word: string;
-	/** Frame pool doubling as the stack; frames above `sp` are dormant. */
+	/** Frame pool doubling as the stack; frames at `sp` and above are dormant. */
 	stack: Array<TsFrame>;
 	sp: number;
 }
@@ -815,11 +797,10 @@ const run_ts_template = (mac: TsMachine, frame: TsFrame): boolean => {
 /**
  * Runs (or resumes) a window frame — the core per-token scan. `frame.type_mode`
  * switches capitalized identifiers to `type_name` (generics, type annotations).
- * Returns `true` when the window completes — fully consumed, or terminated at
- * its self-discovered `frame.term` delimiter (position recorded in
- * `frame.ret_a`) — or `false` after pushing a nested frame (interpolation,
- * generics, or type annotation), which the driver runs before resuming this
- * frame.
+ * Returns `true` when the window completes: fully consumed, or ended early at the
+ * position in `frame.ret_a` (its `term`, the stop word, or the end of its type).
+ * Returns `false` after pushing a nested frame (a template, generics, or a type),
+ * which the driver runs before resuming this frame.
  */
 const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 	const l = mac.l;
@@ -835,7 +816,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 	const stop_len = stop_word.length;
 	let i = frame.i;
 	let prev = frame.prev;
-	let prev_code = frame.prev_code; // last significant punctuation char, for string-property detection
+	// the previous token's char if it was punctuation, else 0 or `PC_BLOCK_INTRO`
+	let prev_code = frame.prev_code;
 	let class_ctx = frame.class_ctx;
 	let as_ctx = frame.as_ctx;
 	let import_ctx = frame.import_ctx;
@@ -1048,7 +1030,6 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			// SCREAMING_CASE constants, then capitalized identifiers — both
 			// classified before the call lookahead. A single uppercase letter is
 			// capitalized, not a constant: it is nearly always a type parameter
-			// (`x: T`, `Map<K, V>`), and most type positions lex in value mode
 			if (is_upper(c)) {
 				let all_caps = ident_end - start > 1;
 				for (let k = start + 1; k < ident_end; k++) {
@@ -1454,7 +1435,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						let before = i - 1;
 						while (before >= 0 && is_space(text.charCodeAt(before))) before--;
 						const b = text.charCodeAt(before);
-						// nor can one that starts with a `(`: that is a grouped type
+						// a `(…)` after `|` or `&`, or one starting with `(`, is a grouped type, not a
+						// parameter list
 						frame.params =
 							b !== 124 && b !== 38 && text.charCodeAt(skip_space(text, i + 1, to)) !== 40;
 					}
@@ -1688,8 +1670,10 @@ const run_ts = (mac: TsMachine): void => {
 	}
 };
 
-// machines kept between calls, frames and all, so each embedded region (a Svelte
-// expression, a Markdown fence) doesn't build one; a stack, since embeds nest
+/**
+ * Machines kept between calls, frames and all, so each embedded region (a Svelte
+ * expression, a Markdown fence) doesn't build one.
+ */
 const ts_machines: Array<TsMachine> = [];
 
 /**
@@ -1735,7 +1719,7 @@ const lex_ts = (l: Lexer): void => {
 	l.pos = l.end;
 };
 
-// the root window in terminator mode, as a template's `${…}` body runs
+/** Runs the root window in terminator mode, as a template's `${…}` body runs. */
 const lex_ts_to_brace = (l: Lexer, stop_word = ''): number => {
 	const close = lex_ts_root(l, l.pos, 125, stop_word);
 	l.pos = close === -1 ? l.end : close;
@@ -1743,13 +1727,10 @@ const lex_ts_to_brace = (l: Lexer, stop_word = ''): number => {
 };
 
 /**
- * The TypeScript language registration for the lexer engine.
+ * TypeScript and JS, registered as `ts`, `typescript`, `js`, and `javascript`.
  *
- * JS reuses this lexer via the `js`/`javascript` aliases: TypeScript is
- * a syntactic superset, and the TS-only constructs the lexer recognizes (type
- * annotations, `as`, generics before a call) can't appear in valid JS, so
- * running the full TS lexer on JS is a no-op for those paths. There is no
- * separate JS lexer.
+ * JS is lexed as TypeScript, so a TS keyword is one in JS too: `declare` or
+ * `readonly` as a variable's name is styled as a keyword.
  */
 export const lexer_ts: SyntaxLang = {
 	id: 'ts',

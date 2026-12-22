@@ -1,6 +1,7 @@
 /**
- * Flat-event lexer substrate — the engine beneath the per-language
- * lexers (`lexer_json.ts`, `lexer_ts.ts`, …).
+ * The substrate of the per-language lexers (`lexer_json.ts`, `lexer_ts.ts`, …):
+ * the event stream they emit, the renderers that turn it into HTML, and the
+ * scanning helpers they share.
  *
  * Tokens are emitted as variable-length records into one `Int32Array`:
  *
@@ -9,26 +10,18 @@
  * - close: `[0, end]` — closes the innermost open container
  *
  * Untyped text is implicit — it's the gap between events, recovered from
- * offsets. Adjacent same-type leaves are coalesced at emit time so runs like
- * `});` become one span.
+ * offsets.
  *
  * @module
  */
 
-/**
- * Interned metadata for a token type.
- */
 export interface TokenTypeInfo {
 	id: number;
 	name: string;
 	aliases: Array<string>;
-	/**
-	 * Space-separated CSS classes, e.g. `'token_null token_keyword'`.
-	 */
+	/** Space-separated CSS classes, e.g. `'token_null token_keyword'`. */
 	classes: string;
-	/**
-	 * Precomputed HTML open tag, e.g. `'<span class="token_null token_keyword">'`.
-	 */
+	/** Precomputed HTML open tag, e.g. `'<span class="token_null token_keyword">'`. */
 	open_tag: string;
 	/**
 	 * The whole rendered span of each one-char ASCII leaf of this type, indexed
@@ -39,15 +32,13 @@ export interface TokenTypeInfo {
 }
 
 /**
- * An id space of interned token types with precomputed CSS classes and HTML
- * open tags. Ids are only meaningful against the registry that interned them —
- * a lexed event stream resolves back through the registry stamped on its
- * `LexedSyntax`.
+ * An id space of interned token types. Ids are only meaningful against the
+ * registry that interned them, which for a lexed text is `LexedSyntax.types`.
  */
 export class TokenTypeRegistry {
 	/**
-	 * Interned infos indexed by id. Hot loops hoist and index this directly;
-	 * grow it only via `intern`.
+	 * Interned infos indexed by id, for hot loops to index directly. Entry `0` is a
+	 * placeholder, not a token type. Grow it only via `intern`.
 	 */
 	readonly infos: Array<TokenTypeInfo> = [
 		// id 0 is reserved — it's the close-event tag
@@ -57,9 +48,8 @@ export class TokenTypeRegistry {
 
 	/**
 	 * Interns a token type by name (+ optional aliases) and returns its id.
-	 * Repeated calls with the same name and aliases return the same id. The CSS
-	 * class list and HTML open tag are precomputed here so emitters never build
-	 * class strings at runtime.
+	 * Repeated calls with the same name and the same aliases in the same order
+	 * return the same id.
 	 */
 	intern(name: string, alias?: string | Array<string>): number {
 		const aliases = alias === undefined ? [] : Array.isArray(alias) ? alias : [alias];
@@ -76,52 +66,39 @@ export class TokenTypeRegistry {
 		return id;
 	}
 
-	/**
-	 * Looks up the interned info for a token type id.
-	 */
 	info(id: number): TokenTypeInfo {
 		return this.infos[id]!;
 	}
 }
 
 /**
- * The shared default registry — the single id space used by the built-in
- * lexers' module-load `token_type` constants and by any `SyntaxStyler` not
- * given its own registry. The type vocabulary is global by design, mirroring
- * the global `.token_*` CSS namespace; per-registry isolation exists for
- * fully-custom stylers and tests, whose lexers must intern into the same
- * registry they're rendered against.
+ * The default registry. The built-in lexers intern into it when their modules
+ * load, and a `SyntaxStyler` uses it unless given its own.
  */
 export const token_types_global: TokenTypeRegistry = new TokenTypeRegistry();
 
-/**
- * Interns a token type into `token_types_global` — the zero-config authoring
- * path used by the built-in lexers' module-load type constants.
- */
+/** Interns a token type into `token_types_global`, returning its id. */
 export const token_type = (name: string, alias?: string | Array<string>): number =>
 	token_types_global.intern(name, alias);
 
 /**
  * A fixed table of ASCII words, each carrying an integer, that a span of text
- * is looked up in without slicing it out. A lexer classifying every identifier
- * through `map.get(text.slice(start, end))` allocates and hashes a string per
- * identifier; `find` compares char codes against the few words of the span's
- * length and first char and returns the matching word's integer, so the lexer
- * branches on a number. The integer is the lexer's to define: a kind, or a
+ * is looked up in without slicing it out, so classifying every identifier of a
+ * text allocates no strings. The integer is the lexer's to define: a kind, or a
  * kind with flag bits beside it.
  */
 export class WordIndex {
-	// candidates by `(first char code + length * 64) & 255`, which spreads a lexer's
-	// keywords over the slots; a bucket is checked by length then chars
+	/** Candidates by `(first char code + length * 64) & 255`, checked by length then chars. */
 	readonly #buckets: Array<Array<string> | undefined>;
-	// the words' values, parallel to `#buckets`
+	/** The words' values, parallel to `#buckets`. */
 	readonly #values: Array<Array<number> | undefined>;
 	readonly #max_len: number;
 
 	/**
-	 * @param words - `[word, value]` entries, as a `Map` from `words_map`
-	 * iterates. Each word must be non-empty ASCII and each value a non-zero
-	 * 32-bit integer; a repeated word keeps its last value.
+	 * @param words - `[word, value]` entries, such as the `Map` from `words_map`.
+	 *   A repeated word keeps its last value.
+	 * @throws Error if a word is empty or not ASCII, or a value isn't a non-zero
+	 *   signed 32-bit integer
 	 */
 	constructor(words: Iterable<readonly [word: string, value: number]>) {
 		let max_len = 0;
@@ -173,8 +150,8 @@ export class WordIndex {
 }
 
 /**
- * Builds a word→kind classification map from `[kind, words]` entries, where
- * `words` is space-separated — the shared shape of the lexers' keyword tables.
+ * Builds a word→kind map from `[kind, words]` entries, where `words` is
+ * separated by single spaces. A word in several entries keeps its last kind.
  */
 export const words_map = (
 	...entries: Array<[kind: number, words: string]>
@@ -186,21 +163,16 @@ export const words_map = (
 	return map;
 };
 
-/**
- * A lexer-based language registration.
- */
+/** A language as `SyntaxStyler.add_lang` registers it: its ids and its lexer. */
 export interface SyntaxLang {
-	/**
-	 * Primary language id, e.g. `'ts'`.
-	 */
+	/** Primary language id, e.g. `'ts'`. */
 	id: string;
-	/**
-	 * Alternate ids resolving to this language, e.g. `['typescript']`.
-	 */
+	/** Alternate ids resolving to this language, e.g. `['typescript']`. */
 	aliases?: Array<string>;
 	/**
-	 * Lexes the `lexer`'s current `[pos, end)` window, emitting token events.
-	 * Must never throw and must always terminate with `lexer.pos === lexer.end`.
+	 * Lexes the `lexer`'s current `[pos, end)` window, emitting token events, and
+	 * leaves `lexer.pos` at `lexer.end`. Must not throw, whatever the text: an error
+	 * goes through to the caller of `lex_syntax`.
 	 */
 	lex: (lexer: Lexer) => void;
 	/**
@@ -214,7 +186,7 @@ export interface SyntaxLang {
 	 * With a `stop_word`, it also stops before that word where it stands alone
 	 * outside every bracket of the region (the `as` of a Svelte `{#each}`), and
 	 * returns the word's index instead; the host tells the two apart by the char
-	 * there.
+	 * there. A member name isn't the word: `then` doesn't stop at `promise.then`.
 	 */
 	lex_to_brace?: (lexer: Lexer, stop_word?: string) => number;
 	/**
@@ -232,98 +204,92 @@ export interface SyntaxLang {
 	snippet_prefix?: (lines: ReadonlyArray<string>, state: unknown) => SyntaxSnippetPrefix;
 }
 
-/**
- * What `SyntaxLang.snippet_prefix` returns.
- */
+/** What `SyntaxLang.snippet_prefix` returns. */
 export interface SyntaxSnippetPrefix {
-	/**
-	 * Text to lex before the snippet: `''`, or lines ending in a newline.
-	 */
+	/** Text to lex before the snippet: `''`, or lines ending in a newline. */
 	prefix: string;
-	/**
-	 * Passed to the call for the next snippet of the same text.
-	 */
+	/** Passed to the call for the next snippet of the same text. */
 	state: unknown;
 }
 
-/**
- * Returned by `Lexer.embed_to_brace` when it lexed nothing.
- */
+/** Returned by `Lexer.embed_to_brace` when it lexed nothing. */
 export const EMBED_UNAVAILABLE = -2;
 
-/**
- * The result of lexing: the source text plus its flat event stream.
- */
+/** The result of lexing: the source text plus its flat event stream. */
 export interface LexedSyntax {
 	text: string;
+	/**
+	 * Event records in the format of `lexer.ts`, up to `events_len`. The array
+	 * can be longer, and what is past that means nothing.
+	 */
 	events: Int32Array;
 	events_len: number;
-	/**
-	 * The registry that interned the type ids in `events` — consumers resolve
-	 * ids through it, so a stream can never be rendered against the wrong
-	 * id space.
-	 */
+	/** The registry to resolve the type ids in `events` through. */
 	types: TokenTypeRegistry;
 }
 
 /**
  * Bounds cross-language `embed` nesting. Embedding runs on the JS call stack
- * (each level re-enters a lexer's `lex`), and the registry graph has a cycle —
- * markdown fences can embed markdown — so without a bound an adversarial
- * cascade of a few thousand unterminated `` ```md `` fences overflows the
- * stack. Past the cap the embedded region stays plain text, the same fallback
- * as an unregistered language; real content nests 2–3 levels deep. The cap is
- * also a linearity guarantee: each fence level rescans its window for a
- * closing fence, so uncapped cascades would be quadratic in document size.
+ * (each level re-enters a lexer's `lex`), and markdown fences can embed
+ * markdown, so without a bound a few thousand unterminated `md` fences
+ * overflow the stack. Past the cap the embedded region stays plain text. The
+ * cap also keeps such a cascade linear: each level scans the rest of its window
+ * for a closing fence.
  */
 const MAX_EMBED_DEPTH = 64;
 
 /**
- * Shared lexing context passed to language lex functions. Holds the text
- * window, the event buffer, and the language registry for embedding.
+ * The context a `SyntaxLang.lex` reads from and emits to: the text, the window
+ * `[pos, end)` to lex, and the event buffer.
+ *
+ * `text` is the whole document even when the window is an embedded region, and
+ * what is past `end` belongs to the host. A token must end by `end`, so check a
+ * lookahead against it before taking the char into a token.
+ *
+ * Events must be emitted in document order, with containers balanced. The
+ * emitters don't check: `validate_syntax_events` does, on the finished stream.
  */
 export class Lexer {
 	text = '';
 	pos = 0;
 	end = 0;
-	/**
-	 * Language registry for `embed` — set by `lex_syntax`.
-	 */
+	/** Language registry for `embed` — set by `lex_syntax`. */
 	langs: Map<string, SyntaxLang> | null = null;
 
 	events: Int32Array;
 	events_len = 0;
 
-	// index of the previous event iff it was a leaf, for adjacency coalescing
+	/** Index of the previous event iff it was a leaf, else `-1`, for adjacency coalescing. */
 	#last_leaf = -1;
 
-	// current embed nesting, guarded by MAX_EMBED_DEPTH
 	#embed_depth = 0;
 
 	/**
 	 * One instance alive for the class's lifetime. V8 holds the hidden class of
-	 * an initialized `Lexer` only through live instances, and `lex_syntax` makes
-	 * one per call, so without it a major GC between calls clears the class and
-	 * discards every optimized lexer function that embeds it. Every field is
-	 * declared here, so this instance's hidden class is the one every lexer has.
-	 * A static rather than a module variable: V8 frees a module variable that no
-	 * function reads once the module has evaluated, and bundlers drop an unused
-	 * export.
+	 * a `Lexer` only through live instances, and `lex_syntax` makes one per call,
+	 * so without this one a major GC between calls clears the hidden class and
+	 * discards the optimized lexer functions that embed it. Every field is
+	 * declared in the class, so all instances share it. A static rather than a
+	 * module variable: V8 frees a module variable that no function reads once the
+	 * module has evaluated, and bundlers drop an unused export.
 	 *
 	 * @internal
 	 */
 	static readonly shape_anchor: Lexer = new Lexer();
 
 	/**
-	 * @param events - the buffer to emit into from index 0; `#grow` replaces it
-	 *   with a larger copy when it fills
+	 * @param events - the buffer to emit into from index 0, at least 3 long: a
+	 *   shorter one can lose events. When it fills, `this.events` becomes a larger
+	 *   copy.
 	 */
 	constructor(events: Int32Array = new Int32Array(256)) {
 		this.events = events;
 	}
 
-	// cold path of the emitters' capacity checks — kept out of line so the
-	// hot check inlines into `leaf`/`open`/`close`
+	/**
+	 * The cold path of the emitters' capacity checks. They call it once per event,
+	 * so doubling has to make room for a whole record.
+	 */
 	#grow(): void {
 		const next = new Int32Array(this.events.length * 2);
 		next.set(this.events);
@@ -332,7 +298,8 @@ export class Lexer {
 
 	/**
 	 * Emits a leaf token. Empty spans are dropped; a leaf adjacent to a
-	 * preceding leaf of the same type extends it instead (span coalescing).
+	 * preceding leaf of the same type extends it instead, so runs like `});` become
+	 * one span. An `open`, `close`, or embed between the two keeps them apart.
 	 */
 	leaf(type_id: number, start: number, end: number): void {
 		if (start >= end) return;
@@ -351,9 +318,7 @@ export class Lexer {
 		this.#last_leaf = at;
 	}
 
-	/**
-	 * Opens a container token at `start`. Must be balanced by a later `close`.
-	 */
+	/** Opens a container token at `start`. Must be balanced by a later `close`. */
 	open(type_id: number, start: number): void {
 		if (this.events_len + 2 > this.events.length) this.#grow();
 		const at = this.events_len;
@@ -363,9 +328,7 @@ export class Lexer {
 		this.#last_leaf = -1;
 	}
 
-	/**
-	 * Closes the innermost open container at `end`.
-	 */
+	/** Closes the innermost open container at `end`. */
 	close(end: number): void {
 		if (this.events_len + 2 > this.events.length) this.#grow();
 		const at = this.events_len;
@@ -378,8 +341,8 @@ export class Lexer {
 	/**
 	 * Lexes `[start, end)` with the language registered as `lang_id`,
 	 * restoring this lexer's window afterward. Returns `false` (leaving the
-	 * region as plain text) when the language isn't registered or embedding
-	 * is nested past `MAX_EMBED_DEPTH`.
+	 * region as plain text) when the region is empty, the language isn't
+	 * registered, or embedding is nested past `MAX_EMBED_DEPTH`.
 	 */
 	embed(lang_id: string, start: number, end: number): boolean {
 		if (start >= end) return false;
@@ -405,12 +368,16 @@ export class Lexer {
 	/**
 	 * Lexes an embedded region that starts at `start` and ends at its closing
 	 * `}`, somewhere before `end`, with the language registered under `lang_id`,
-	 * which finds the brace through `SyntaxLang.lex_to_brace`. Returns the
-	 * brace's index, or `-1` when the region ran to `end` without one, or
-	 * `EMBED_UNAVAILABLE` when nothing was lexed: the language is unregistered or
-	 * has no `lex_to_brace`, or nesting is at `MAX_EMBED_DEPTH`. With a
-	 * `stop_word` the region also ends before that word at its top level, and
-	 * the word's index is returned.
+	 * which finds the brace through `SyntaxLang.lex_to_brace`. It restores this
+	 * lexer's window afterward.
+	 *
+	 * Returns the brace's index, or `-1` when the region ran to `end` without one.
+	 * With a `stop_word` the region also ends before that word at its top level,
+	 * and the word's index is returned.
+	 *
+	 * Returns `EMBED_UNAVAILABLE` when nothing was lexed: the region is empty, the
+	 * language is unregistered or has no `lex_to_brace`, or nesting is at
+	 * `MAX_EMBED_DEPTH`.
 	 */
 	embed_to_brace(lang_id: string, start: number, end: number, stop_word?: string): number {
 		if (start >= end) return EMBED_UNAVAILABLE;
@@ -438,22 +405,23 @@ export class Lexer {
  */
 const SCRATCH_RETAIN_MAX = 1 << 18;
 
-// the buffer every lex writes into, reused across calls; null while a lex runs, so a
-// re-entrant call (a custom lexer calling `lex_syntax`) gets a buffer of its own, and
-// after a lexer throws the next call makes a new one
+/**
+ * The buffer every lex writes into, reused across calls because one made per call
+ * is off-heap memory that only a later GC frees. Null while a lex runs, so a
+ * re-entrant call (a custom lexer calling `lex_syntax`) gets a buffer of its own,
+ * and after a lexer throws the next call makes a new one.
+ */
 let scratch_events: Int32Array | null = new Int32Array(256);
 
 /**
  * Lexes `text` with `lang`, returning the flat event stream.
  *
- * The result is valid until the next `lex_syntax` call: every call writes its
- * events into one reused buffer, which is also why `events` runs past
- * `events_len`. Use the result right away, or keep a copy with
- * `copy_lexed_syntax`. A buffer allocated per call would be off-heap memory,
- * zero-filled up front and freed only at a later GC, which on small inputs
- * costs more than the lexing.
+ * The result is valid until the next `lex_syntax` call, whatever its `lang`:
+ * every call writes its events into one reused buffer. Use the result right
+ * away, or keep a copy with `copy_lexed_syntax`.
  *
- * @param langs - registry used to resolve embedded languages by id
+ * @param langs - registry used to resolve embedded languages by id; without it
+ *   embedded regions stay plain text
  * @param types - token-type registry stamped on the result; must be the one
  *   `lang` (and any embedded language) interned its type ids into
  */
@@ -465,7 +433,7 @@ export const lex_syntax = (
 ): LexedSyntax => {
 	const scratch = scratch_events;
 	scratch_events = null;
-	// capacity heuristic: dense token streams run ~1 int per source char
+	// one int per source char holds most code's events, and the buffer grows if not
 	const lexer = new Lexer(
 		scratch !== null && scratch.length >= text.length
 			? scratch
@@ -493,9 +461,8 @@ export const copy_lexed_syntax = (lexed: LexedSyntax): LexedSyntax => ({
 });
 
 /**
- * Escapes `text[from..to)` for HTML text content in a single pass.
- * Only `&`, `<`, and non-breaking spaces need handling (nbsp normalizes to a
- * regular space).
+ * Escapes `text[from..to)` for HTML text content: `&` and `<`. A non-breaking
+ * space becomes a regular one.
  */
 const escape_html_slice = (text: string, from: number, to: number): string => {
 	let out = '';
@@ -516,7 +483,7 @@ const escape_html_slice = (text: string, from: number, to: number): string => {
 	return seg === from ? text.slice(from, to) : out + text.slice(seg, to);
 };
 
-// cold path of the renderer's one-char leaves: builds the span and caches it on its type
+/** The cold path of the renderer's one-char leaves: builds the span and caches it on its type. */
 const fill_char_span = (info: TokenTypeInfo, c: number): string => {
 	const spans = (info.char_spans ??= new Array<string>(128).fill(''));
 	const escaped = c === 38 ? '&amp;' : c === 60 ? '&lt;' : String.fromCharCode(c);
@@ -524,19 +491,14 @@ const fill_char_span = (info: TokenTypeInfo, c: number): string => {
 };
 
 /**
- * Renders a lexed event stream to HTML in one forward pass.
- * Gap text is copy-escaped; token spans use the precomputed open tags.
- *
- * The result is built by appending, which in V8 makes a rope the first read
- * copies into one string, at a cost per piece. So the loop appends few pieces
- * and flat ones: an open tag is a single string rather than the tree `+` would
- * have left at intern time, which every span would otherwise carry into the
- * rope, and a one-char leaf, the most common kind in code, appends its whole
- * span from `TokenTypeInfo.char_spans`. Text is sliced without a scan while
- * the next character needing an escape, tracked by monotonic probes, lies
- * past it.
+ * Renders a lexed event stream to HTML: a `<span>` with `TokenTypeInfo.classes`
+ * per token, with `&` and `<` in the text escaped. Non-breaking spaces become
+ * regular ones.
  */
 export const render_syntax_html = (lexed: LexedSyntax): string => {
+	// Appending makes a rope in V8, which the first read copies into one string at a
+	// cost per piece. So the loop appends few pieces, and flat ones: an open tag built
+	// with `+` would carry its own tree into the rope with every span.
 	const { text, events, events_len } = lexed;
 	const { infos } = lexed.types;
 	let out = '';
@@ -605,9 +567,6 @@ export interface SyntaxHtmlMark {
 	end: number;
 }
 
-/**
- * Options for `render_syntax_html_lines` and `render_syntax_html_line_range`.
- */
 export interface RenderSyntaxHtmlLinesOptions {
 	/**
 	 * Sorted, non-empty, non-overlapping `[start, end)` ranges to wrap with
@@ -616,24 +575,20 @@ export interface RenderSyntaxHtmlLinesOptions {
 	 * boundary, so nesting always stays valid.
 	 */
 	marks?: Array<SyntaxHtmlMark>;
-	/**
-	 * @default '<mark>'
-	 */
+	/** @default '<mark>' */
 	mark_open_tag?: string;
-	/**
-	 * @default '</mark>'
-	 */
+	/** @default '</mark>' */
 	mark_close_tag?: string;
 }
 
 /**
- * Renders a lexed event stream to one HTML fragment per source line — the
- * same single forward pass as `render_syntax_html`, but token spans left open
- * at a newline are closed there and reopened on the next line (splitting
- * leaves that span newlines), so every fragment is balanced HTML. Fragment
- * `i` is line `i + 1` (1-based); newlines are not included, and a text
- * ending in `\n` yields one final empty fragment. Optional `marks` wrap text
- * ranges with mark tags.
+ * Renders a lexed event stream to one HTML fragment per source line. Token
+ * spans left open at a newline are closed there and reopened on the next line,
+ * so every fragment is balanced HTML. Fragment `i` is line `i + 1` (1-based).
+ *
+ * Lines split at `\n`, which is not included; the `\r` of a `\r\n` stays in its
+ * fragment. A text ending in `\n` yields a final fragment for the empty line
+ * after it.
  */
 export const render_syntax_html_lines = (
 	lexed: LexedSyntax,
@@ -730,11 +685,10 @@ export const create_syntax_line_index = (lexed: LexedSyntax): SyntaxLineIndex =>
 };
 
 /**
- * Renders the fragments of lines `[start, end)` — 0-based, so the result
- * equals `render_syntax_html_lines(lexed, options).slice(start, end)` —
- * resuming at `start` from `index` instead of rendering the lines before
- * it. `start` and `end` are clamped to the line count. Marks outside the
- * range are skipped.
+ * Renders the fragments of lines `[start, end)` — 0-based, so the result equals
+ * `render_syntax_html_lines(lexed, options).slice(start, end)` — resuming at `start` from `index`
+ * instead of rendering the lines before it. `start` and `end` are clamped to `0` and the line
+ * count, so a negative one doesn't count from the end. Marks outside the range are skipped.
  */
 export const render_syntax_html_line_range = (
 	lexed: LexedSyntax,
@@ -769,6 +723,8 @@ export const render_syntax_html_line_range = (
  * open there, until `max_lines` lines are done (`-1` for the rest of the
  * text). An event at `start_event` that is a leaf starting before
  * `start_pos` spans the line break, so the line opens inside it.
+ *
+ * @mutates stack - as containers open and close, so pass one of its own
  */
 const render_lines_from = (
 	lexed: LexedSyntax,
@@ -909,11 +865,9 @@ const render_lines_from = (
 	return lines;
 };
 
-/**
- * A flattened token span, in document order with containers before their
- * children. Used by fixtures, tests, and range building.
- */
+/** A token's span, as `syntax_events_to_tokens` returns it. */
 export interface SyntaxEventToken {
+	/** The token type's `TokenTypeInfo.name`, without its aliases. */
 	type: string;
 	start: number;
 	end: number;
@@ -1009,9 +963,7 @@ export const validate_syntax_events = (lexed: LexedSyntax): Array<string> => {
 	return issues;
 };
 
-// Shared ASCII char-class flags. Code units >= 0xa0 are identifier chars by
-// policy (matches the inherited U+00A0-U+FFFF identifier ranges; surrogate
-// halves are >= 0xa0 so astral chars behave consistently).
+// the flags of an ASCII char in `CHAR_FLAGS`
 const CF_SPACE = 1;
 const CF_IDENT_START = 2;
 const CF_IDENT = 4;
@@ -1029,12 +981,15 @@ CHAR_FLAGS[12] = CF_SPACE; // \f
 CHAR_FLAGS[13] = CF_SPACE; // \r
 CHAR_FLAGS[32] = CF_SPACE; // space
 
+/**
+ * ASCII whitespace: space, `\t`, `\n`, `\v`, `\f`, or `\r`. A non-breaking space
+ * is an identifier char instead (see `is_ident`).
+ */
 export const is_space = (c: number): boolean => c < 128 && (CHAR_FLAGS[c]! & CF_SPACE) !== 0;
 
 /**
- * Case-insensitive ASCII match of `word` (must be lowercase) at
- * `text[from..]`, via `code | 0x20` folding — never allocates, unlike
- * `toLowerCase()` comparisons.
+ * Whether `word`, which must be lowercase ASCII letters, is at `text[from..]` in
+ * any case. It takes no window end, so a match can run past one.
  */
 export const matches_ci = (text: string, from: number, word: string): boolean => {
 	for (let k = 0; k < word.length; k++) {
@@ -1050,14 +1005,10 @@ export const is_upper = (c: number): boolean => c >= 65 && c <= 90;
 export const is_ascii_alnum = (c: number): boolean =>
 	(c >= 48 && c <= 57) || ((c | 0x20) >= 97 && (c | 0x20) <= 122);
 
-/**
- * A `\w` word char — ASCII letters, digits, and `_`.
- */
+/** A `\w` word char — ASCII letters, digits, and `_`. */
 export const is_ascii_word = (c: number): boolean => is_ascii_alnum(c) || c === 95;
 
-/**
- * Whether `word` occurs in `text` with no `\w` word char on either side.
- */
+/** Whether `word` occurs in `text` with no `\w` word char on either side. */
 export const includes_word = (text: string, word: string): boolean => {
 	if (word === '') return false;
 	for (let i = text.indexOf(word); i !== -1; i = text.indexOf(word, i + 1)) {
@@ -1074,9 +1025,15 @@ export const includes_word = (text: string, word: string): boolean => {
 export const is_hex_digit = (c: number): boolean =>
 	(c >= 48 && c <= 57) || ((c | 0x20) >= 97 && (c | 0x20) <= 102);
 
+/** Whether `c` can start an identifier: an `is_ident` char that isn't a digit. */
 export const is_ident_start = (c: number): boolean =>
 	c < 128 ? (CHAR_FLAGS[c]! & CF_IDENT_START) !== 0 : c >= 0xa0;
 
+/**
+ * Whether `c` can be in an identifier: an ASCII letter or digit, `_`, `$`, or any
+ * code unit from U+00A0 up. That covers astral chars, whose surrogate halves are
+ * in the range, but also lets in Unicode spaces and punctuation.
+ */
 export const is_ident = (c: number): boolean =>
 	c < 128 ? (CHAR_FLAGS[c]! & CF_IDENT) !== 0 : c >= 0xa0;
 
@@ -1111,9 +1068,8 @@ export const trim_space_end = (text: string, from: number, to: number): number =
 };
 
 /**
- * Returns the index of the next `\n` at or after `i` (exclusive end of the
- * line's content, excluding a preceding `\r`), or `end` when there is none.
- * Uses native `indexOf` — the fast path for line-oriented scans.
+ * Returns the exclusive end of the content of the line at `i`: the index of the
+ * next `\n`, or of the `\r` in a `\r\n`, or `end` when there is no `\n` before it.
  */
 export const scan_to_line_end = (text: string, i: number, end: number): number => {
 	const nl = text.indexOf('\n', i);
@@ -1122,9 +1078,10 @@ export const scan_to_line_end = (text: string, i: number, end: number): number =
 };
 
 /**
- * Skips a js-style quoted span from the quote at `from` (used inside balanced
- * scans), returning the index after the closing quote. Unterminated `'`/`"`
- * strings stop at the newline; templates (`` ` ``) span lines.
+ * Skips a js-style quoted span from the quote at `from`, returning the index
+ * after the closing quote. Unterminated `'`/`"` strings stop at the newline;
+ * templates span lines, and end at the first unescaped backtick, even
+ * one inside a `${…}`.
  */
 export const skip_quoted = (text: string, from: number, end: number, quote: number): number => {
 	let i = from + 1;
@@ -1141,19 +1098,22 @@ export const skip_quoted = (text: string, from: number, end: number, quote: numb
 /**
  * What `advance_probe` returns when the text has no further occurrence: past
  * the end of any string, since V8 caps string length below it. It is a small
- * integer rather than `Infinity` so probe-cache fields, which start at `-1`,
- * never change representation: a double stored there gives the cache a hidden
- * class that only live caches hold, so a major GC between `lex` calls would
- * discard every optimized lexer function that embeds it.
+ * integer rather than `Infinity` because a double stored in a probe cache gives
+ * the cache a hidden class of its own, which is then lost to GC as
+ * `Lexer.shape_anchor` describes.
  */
 export const PROBE_NOT_FOUND = 0x3fffffff;
 
 /**
- * Returns the cached next occurrence of `ch` at or after `from`, re-probing
- * with `indexOf` only when the cached position has fallen behind.
- * `PROBE_NOT_FOUND` when the text has no further occurrence — a monotonic
- * probe that keeps delimiter scans linear across a construct that is dense in
- * `ch`.
+ * Returns the next occurrence of `ch` at or after `from`, or `PROBE_NOT_FOUND`
+ * when the text has no further one. It searches only when `cached` has fallen
+ * behind `from`, which keeps repeated lookaheads for a rare `ch` linear in the
+ * text.
+ *
+ * @param cached - what the previous call for the same text and `ch` returned,
+ *   `-1` at first
+ * @param from - must never move back between calls: an occurrence before `cached`
+ *   would be missed
  */
 export const advance_probe = (text: string, cached: number, from: number, ch: string): number => {
 	if (cached >= from) return cached;
@@ -1162,8 +1122,9 @@ export const advance_probe = (text: string, cached: number, from: number, ch: st
 };
 
 /**
- * Finds the matching `}` for the `{` at `i`, skipping js-style strings,
- * templates, and comments. Returns -1 when unbalanced within the window.
+ * Returns the index of the `}` matching the `{` at `i`, skipping js-style strings,
+ * templates, and comments, or `-1` when unbalanced within the window. It
+ * doesn't recognize regex literals, so a brace or quote in one counts.
  */
 export const scan_balanced_braces = (text: string, i: number, end: number): number => {
 	let depth = 0;

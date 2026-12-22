@@ -134,7 +134,7 @@ export default defineConfig({
 		<TomeSectionHeader text="Markdown support" />
 		<p>
 			<DeclarationLink name="Code" /> supports Markdown with <code>lang="md"</code>, and fenced
-			blocks for all languages:
+			blocks for the built-in languages except <code>xml</code>:
 		</p>
 		<Code content={`<Code lang="md" content="# hello \`world\` ..." />`} />
 		<div>

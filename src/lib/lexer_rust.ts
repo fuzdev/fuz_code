@@ -17,22 +17,17 @@ import {
 /**
  * Rust lexer.
  *
- * A single flat scan loop — Rust has no re-entrant interiors at the token
- * level (no template interpolations), so the constructs that nest are handled
- * with counters in one forward pass: block comments nest by depth, raw strings
- * close on a `"` followed by their opening hash count, and attribute interiors
- * lex inline (marker and leading path attribute-styled, arguments under the
- * normal rules) with a `[`/`]` depth counter marking where the bracket closes.
+ * A single flat scan loop. No construct re-enters the lexer, so those that nest
+ * need only counters: the depth of a block comment, and the `[`/`]` depth inside
+ * an attribute. An attribute's `#[`, leading path, and closing `]` are styled as
+ * `attribute`, and its arguments lex under the normal rules.
  *
- * Disambiguation notes: `'` is a lifetime when ident-shaped text follows
- * without a closing quote (`'a`, `'static`, loop labels) and a char literal
- * otherwise; `name!` is a macro invocation unless the `!` starts `!=`; the
- * string prefixes (`r`/`b`/`c`/`br`/`cr`) are recognized before generic
- * identifier scanning and fall through to it when no quote follows.
+ * `'` is a lifetime when ident-shaped text follows without a closing quote
+ * (`'a`, `'static`, loop labels). Otherwise it starts a char literal, or is plain
+ * text when none follows.
  *
  * Resilience: unterminated block comments, strings (which span lines in
- * Rust), and raw strings extend to the end of the window; an unterminated
- * attribute simply lexes its interior to there.
+ * Rust), and raw strings extend to the end of the window.
  *
  * @module
  */
@@ -109,8 +104,7 @@ const scan_rust_string = (text: string, from: number, end: number): number => {
 
 /**
  * Scans a raw-string body from the opening `"` at `from`, closing on a `"`
- * followed by `hashes` `#`s. Each probe advances past a `"`, so the scan is
- * linear in quote-dense bodies. Unterminated extends to the window end.
+ * followed by `hashes` `#`s. Unterminated extends to the window end.
  */
 const scan_rust_raw_string = (text: string, from: number, end: number, hashes: number): number => {
 	let i = from + 1;
@@ -165,9 +159,10 @@ const scan_rust_block_comment = (text: string, from: number, end: number): numbe
 };
 
 /**
- * Scans a char (or byte-char) literal from the `'` at `from` whose content is
- * not ident-shaped — an escape or a single code point. Returns the index after
- * the closing `'`, or -1 when this isn't a char literal.
+ * Scans a char (or byte-char) literal from the `'` at `from`, whose content is
+ * an escape or a single code point. Returns the index after the closing `'`, or
+ * -1 when this isn't a char literal, or has a `\x7f`-style escape, which isn't
+ * recognized.
  */
 const scan_rust_char = (text: string, from: number, end: number): number => {
 	let i = from + 1;
@@ -175,7 +170,7 @@ const scan_rust_char = (text: string, from: number, end: number): number => {
 	const c = text.charCodeAt(i);
 	if (c === 39 || c === 10 || c === 13) return -1;
 	if (c === 92) {
-		// escape: \n \\ \' \0 \x7f \u{10FFFF}
+		// escape: \n \\ \' \0 \u{10FFFF}
 		const e = text.charCodeAt(i + 1);
 		if (e === 117 && text.charCodeAt(i + 2) === 123) {
 			// \u{hex}, up to 6 hex digits with optional `_` separators
@@ -194,8 +189,10 @@ const scan_rust_char = (text: string, from: number, end: number): number => {
 	return i < end && text.charCodeAt(i) === 39 ? i + 1 : -1;
 };
 
-// a run of `radix` digits (16, 10, 8, or 2); rust allows `_` freely between (and
-// after) digits: 1_000, 0x_ff
+/**
+ * A run of `radix` digits (16, 10, 8, or 2) and `_`s, which Rust allows anywhere
+ * among them: `1_000`, `0x_ff`.
+ */
 const scan_rust_digits = (text: string, from: number, end: number, radix: number): number => {
 	let j = from;
 	while (j < end) {
@@ -219,12 +216,8 @@ const scan_rust_digits = (text: string, from: number, end: number, radix: number
  * Scans a numeric literal from the digit at `from`, returning the exclusive
  * end. Handles hex/octal/binary with `_` separators, decimal floats and
  * exponents, and literal suffixes (`1u8`, `2.5f32`) — any trailing ident run
- * glues onto the literal, matching rustc's lexing. A trailing `.` is never
- * consumed without a following digit, so `0..10` and `x.0` lex cleanly.
- *
- * The digit loop is a top-level function rather than closures made per
- * literal: closures allocate on every number, and measured slower on
- * number-dense input.
+ * glues onto the literal. A `.` is never consumed without a following digit, so
+ * the range in `0..10` stays an operator.
  */
 const scan_rust_number = (text: string, from: number, end: number): number => {
 	let j;
@@ -257,9 +250,7 @@ const scan_rust_number = (text: string, from: number, end: number): number => {
 	return j > end ? end : j;
 };
 
-/**
- * Scans a multi-char operator at `i`, returning its length.
- */
+/** Scans a multi-char operator at `i`, returning its length. */
 const scan_rust_operator = (text: string, i: number, end: number): number => {
 	const c = text.charCodeAt(i);
 	const c2 = i + 1 < end ? text.charCodeAt(i + 1) : 0;
@@ -429,8 +420,8 @@ const lex_rust = (l: Lexer): void => {
 					continue;
 				}
 				if (kind === K_UNION) {
-					// weak keyword — `union Foo` declares, `let union = …` is illegal
-					// but `union` as a path segment/field is not
+					// weak keyword — `union Foo` declares, anywhere else it is an
+					// ordinary name (`let union = …`)
 					if (is_ident_start(text.charCodeAt(skip_space(text, ident_end, end)))) {
 						l.leaf(T_KEYWORD, start, ident_end);
 						class_ctx = true;
@@ -680,9 +671,7 @@ const lex_rust = (l: Lexer): void => {
 	l.pos = end;
 };
 
-/**
- * The Rust language registration for the lexer engine.
- */
+/** Rust, registered as `rust` and `rs`. */
 export const lexer_rust: SyntaxLang = {
 	id: 'rust',
 	aliases: ['rs'],

@@ -19,29 +19,20 @@ import {
  * Svelte lexer — the shared markup scanner (`lexer_markup.ts`)
  * in svelte mode plus the `{…}` expression lexer.
  *
- * Emits markup's tag/attr/comment/entity structure (no `special_attr` —
- * svelte handles `style=`/`on*=` as ordinary attributes; js-style line and
- * block comments between attributes emit `comment` leaves), `script`+`lang_ts`
- * and `style`+`lang_css` regions (svelte scripts are always TypeScript), and
- * `svelte_expression` containers whose forms nest a same-span `block`
- * (`{#if}`/`{:else if}`/`{/each}`/…), `each` (`{#each list as item}`),
- * `at_directive` (`{@render}`/`{@const}`/…), or `declaration_tag`
- * (`{const …}`/`{let …}`) container with `special_keyword`/`at_keyword`/
- * `keyword` leaves and `lang_ts` interiors.
+ * Scripts and expressions lex as TypeScript, whatever the script's `lang`.
  *
- * Notable behavior: an expression's closing brace is the one the ts lexer
- * reaches as it tokenizes the interior, so braces nest to any depth and those
- * in strings, templates, comments, and regexes don't count (`{'}'}` works).
- * `{#each}` and `{#await}` split at the `as`/`then` ts stops at the same way.
- * Two forms find the brace before lexing instead, by a scan that knows strings,
- * templates, and comments but not regexes: a plain expression that starts with
- * `/`, and an unknown sigil word; expression-valued attributes
- * emit full structure (`attr_name` + `attr_value` with `attr_equals`, not the
- * `=` swallowed into the name); quoted values interleave text and expressions
- * (`class="a {b} c"`); the `{#each}` expression before `as` is lexed as ts; the
- * closing `}` is always expression punctuation; `as`/`then` are keywords only
- * in the each/await forms that define them, not anywhere they appear; directive
- * modifiers (`transition:fade|global`) get punctuation pipes.
+ * A `{…}` is a `svelte_expression` container. All but a plain expression nest a
+ * second one with the same span: `each` (`{#each list as item}`), `block`
+ * (`{#if}`/`{:else if}`/`{/each}`/…), `at_directive` (`{@render}`/`{@const}`/…),
+ * or `declaration_tag` (`{const …}`/`{let …}`).
+ *
+ * An expression's closing brace is the one the ts lexer reaches as it tokenizes
+ * the interior, so braces nest to any depth and those in strings, templates,
+ * comments, and regexes don't count (`{'}'}` works). `{#each}` and `{#await}`
+ * split at the `as`/`then` ts stops at the same way. Two forms find the brace
+ * before lexing instead, by a scan that knows strings, templates, and comments
+ * but not regexes (`scan_balanced_braces`): a plain expression that starts with
+ * `/`, and an unknown sigil word.
  *
  * Resilience: an unterminated expression extends to the end of the window.
  *
@@ -59,7 +50,7 @@ const T_KEYWORD = token_type('keyword');
 const T_LANG_TS = token_type('lang_ts');
 const T_PUNCTUATION = token_type('punctuation');
 
-// block keywords after `#`/`:`/`/` sigils (`@` sigils are at-directives)
+/** The words that make a block after a `#`/`:`/`/` sigil. Any other lexes as a plain expression. */
 const BLOCK_WORDS: Set<string> = new Set([
 	'if',
 	'else',
@@ -121,8 +112,7 @@ const find_top_level_word = (text: string, from: number, to: number, word: strin
 
 /**
  * Length of a `const`/`let` declaration-tag keyword at `i` (with an identifier
- * boundary after it), or 0 — the `{const …}`/`{let …}` recognizer. These are
- * sigil-less declaration tags, the modern replacement for `{@const …}`.
+ * boundary after it), or 0 — the `{const …}`/`{let …}` recognizer.
  */
 const declaration_keyword_len = (text: string, i: number, end: number): number => {
 	if (i + 5 <= end && text.startsWith('const', i) && !is_ident(text.charCodeAt(i + 5))) return 5;
@@ -188,8 +178,8 @@ const lex_ts_to_brace = (
 
 /**
  * Lexes a `{…}` expression at `from`, returning the position after it.
- * `full` enables the block/each and declaration-tag forms (top level); tag and
- * attribute contexts pass false (at-directives like `{@attach …}` work in both).
+ * `full` is as in `MarkupLexMode.lex_expression`. At-directives like
+ * `{@attach …}` work either way.
  */
 const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolean): number => {
 	const { text } = l;
@@ -286,9 +276,7 @@ const lex_svelte = (l: Lexer): void => {
 	lex_markup_window(l, SVELTE_MODE);
 };
 
-/**
- * The Svelte language registration for the lexer engine.
- */
+/** Svelte, registered as `svelte`. */
 export const lexer_svelte: SyntaxLang = {
 	id: 'svelte',
 	lex: lex_svelte,

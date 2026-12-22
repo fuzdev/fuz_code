@@ -11,11 +11,8 @@ import {
 } from './lexer.ts';
 
 /**
- * JSON lexer (accepts JSONC — line and block comments).
- *
- * Emits: `property` (a string key), `string`, `comment`, `number`,
- * `punctuation`, `operator` (`:`), `boolean`, and `null` (aliased to
- * `keyword`).
+ * JSON lexer (accepts JSONC — line and block comments). A string is a
+ * `property` when a `:` is next after it, past any whitespace.
  *
  * Resilience: unterminated strings extend to end of line; unterminated block
  * comments extend to end of window.
@@ -32,9 +29,7 @@ const T_OPERATOR = token_type('operator');
 const T_BOOLEAN = token_type('boolean');
 const T_NULL = token_type('null', 'keyword');
 
-/**
- * Scans a number from `i` (at `-` or a digit), returning the exclusive end.
- */
+/** Scans a number from `from` (at `-` or a digit), returning the exclusive end. */
 const scan_json_number = (text: string, from: number, end: number): number => {
 	let i = from;
 	if (text.charCodeAt(i) === 45) i++; // -
@@ -133,7 +128,5 @@ const lex_json = (l: Lexer): void => {
 	l.pos = i;
 };
 
-/**
- * The JSON language registration for the lexer engine.
- */
+/** JSON, registered as `json`. Line and block comments (JSONC) are accepted. */
 export const lexer_json: SyntaxLang = { id: 'json', lex: lex_json };

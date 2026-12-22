@@ -3,7 +3,7 @@
  * realistic samples don't cover: deep nesting, huge single lines, very long
  * and escape-heavy strings, many tiny tokens, colon/angle/paren-dense
  * text that stresses the ts lexer's bounded heuristic scans
- * (`scan_type_annotation`, `scan_balanced_angle`, `is_function_variable`),
+ * (`is_annotated_name`, `scan_balanced_angle`, `is_function_variable`),
  * and probe-starved text — dense in a construct char while lacking a char
  * its scanner probes for (`<` vs `{` vs `&`, link `]`/`)`) — that stresses
  * the monotonic probe caches (`advance_probe`).
@@ -39,22 +39,22 @@ const NESTING_DEPTH = 32;
 
 export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 	{
-		// every `:` triggers a type-annotation lookahead that finds no `=` —
-		// the measured trigger from the design sheet (§10)
+		// every `:` is checked for an annotation, by `is_function_variable` and
+		// `is_annotated_name`
 		name: 'ts_colon_dense',
 		lang: 'ts',
 		generate: (size) => repeat_to_size('a:', size)
 	},
 	{
-		// every ident is followed by `<` that never balances, so each one pays
-		// the bounded generic-call angle scan
+		// every ident is followed by `<` with no `>` in the text, so the probe
+		// must skip each generic-call scan
 		name: 'ts_angle_dense',
 		lang: 'ts',
 		generate: (size) => repeat_to_size('a<', size)
 	},
 	{
-		// every ident is followed by `= (` with no closing paren in reach, so
-		// `is_function_variable` pays the bounded balanced-paren scan
+		// every ident is followed by `= (` with no `)` in the text, so the probe
+		// must skip each balanced-paren scan
 		name: 'ts_paren_dense',
 		lang: 'ts',
 		generate: (size) => repeat_to_size('a=(', size)
@@ -119,7 +119,8 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('&amp;x', size)
 	},
 	{
-		// expression-dense template text — balancer + ts embed per `{…}`
+		// expression-dense template text — a ts embed per `{…}`, which finds
+		// the closing brace itself
 		name: 'svelte_expression_dense',
 		lang: 'svelte',
 		generate: (size) => repeat_to_size('{x}', size)
@@ -186,7 +187,7 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('[x](y\n', size)
 	},
 	{
-		// nested rules NESTING_DEPTH deep — the native-nesting state stack
+		// nested rules NESTING_DEPTH deep — one lookahead per item
 		name: 'css_deep_nesting',
 		lang: 'css',
 		generate: (size) =>
@@ -254,7 +255,8 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size("'a ", size)
 	},
 	{
-		// one attribute per few chars — each pays the balanced-bracket scan
+		// one attribute per few chars — each opens and closes the
+		// `[`/`]` depth count
 		name: 'rust_attr_dense',
 		lang: 'rust',
 		generate: (size) => repeat_to_size('#[a]', size)

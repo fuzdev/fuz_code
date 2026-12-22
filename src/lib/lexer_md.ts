@@ -18,27 +18,21 @@ import {
 } from './lexer_markup.ts';
 
 /**
- * Markdown lexer — a line-oriented block
- * scan (fences, headings, blockquotes, lists, horizontal rules) with an
- * inline scan per block (bold/italic/strikethrough, inline code, links,
- * entities, and raw markup constructs dispatched through `lexer_markup`).
+ * Markdown lexer — a line-oriented block scan (fences, headings, blockquotes,
+ * lists, horizontal rules) with an inline scan per block (bold/italic/
+ * strikethrough, inline code, links, entities, and raw markup through
+ * `lexer_markup.ts`).
  *
- * Fenced code is one `fenced_code` container (`code_fence` delimiter lines
- * with the `punctuation` alias + a `lang_*` container embedding the fence
- * language). The rest: `heading`/`blockquote`/`list` containers with aliased
- * `punctuation`, `link` > `link_text_wrapper`/`url_wrapper`, `inline_code`
- * (alias `code`) with `content`, `bold`/`italic`/`strikethrough`, and markup's
- * tag/comment/entity vocabulary for raw HTML.
+ * It covers common Markdown rather than all of CommonMark. Every block but a
+ * list item starts at column 0, a list item has a `-` or `*` marker, and a fence
+ * is backticks. Ordered lists, `~~~` fences, setext headings, indented code,
+ * tables, backslash escapes, and `<https://…>` autolinks aren't recognized. Their
+ * lines lex like any others: a `# comment` in a `~~~` fence is a heading, and the
+ * `---` under a setext heading is an `hr`.
  *
- * Notable behavior: fence info words match exactly (` ```json ` embeds json,
- * not javascript) and closing fences accept any length ≥ the opener; interior
- * lines starting with backticks are fence *content*, not stray `code_fence`
- * tokens; heading/blockquote/list interiors get the inline scan; list
- * containers span their line rather than swallowing preceding newlines;
- * horizontal rules (`---`/`***`/`___`) get an `hr` token (alias
- * `punctuation`). Emphasis delimiters require non-space-adjacent interiors
- * free of the delimiter (and word boundaries for `_` forms) and are
- * line-bounded — they do not span paragraphs.
+ * Inline constructs end within their line, except raw markup in a paragraph. The
+ * inside of emphasis or a link's text isn't scanned for more of them, so a link in
+ * bold is only bold.
  *
  * Resilience: an unterminated fence extends to the end of the window.
  *
@@ -78,15 +72,15 @@ const T_STRIKETHROUGH = token_type('strikethrough');
 const T_ENTITY = token_type('entity');
 const T_NAMED_ENTITY = token_type('entity', 'named_entity');
 
-/**
- * Fence info words → embedded language. Exact-word matching: ` ```json `
- * embeds json, not javascript.
- */
 interface MdFenceLang {
 	id: string;
 	container: number;
 }
 
+/**
+ * Fence info words → embedded language and the container type around it. A word
+ * matches whole and in lowercase; any other leaves the fence's content plain.
+ */
 const FENCE_LANGS: Map<string, MdFenceLang> = new Map();
 const add_fence_lang = (words: string, id: string, container: number): void => {
 	for (const word of words.split(' ')) FENCE_LANGS.set(word, { id, container });
@@ -101,7 +95,7 @@ add_fence_lang('sh bash shell', 'sh', T_LANG_BASH);
 add_fence_lang('md markdown', 'md', T_LANG_MD);
 add_fence_lang('rust rs', 'rust', T_LANG_RUST);
 
-// line-internal whitespace — `is_space` from the toolkit includes newlines
+/** Line-internal whitespace: a space or tab, where `is_space` includes newlines. */
 const is_line_space = (c: number): boolean => c === 32 || c === 9;
 
 const next_line_start = (text: string, from: number, end: number): number => {
@@ -109,7 +103,7 @@ const next_line_start = (text: string, from: number, end: number): number => {
 	return nl === -1 || nl >= end ? end : nl + 1;
 };
 
-// whether [from, to) contains any non-space char
+/** Whether `[from, to)` contains any non-space char. */
 const has_inline_content = (text: string, from: number, to: number): boolean => {
 	for (let i = from; i < to; i++) {
 		if (!is_line_space(text.charCodeAt(i))) return true;
@@ -177,15 +171,10 @@ const lex_md_emphasis = (
 };
 
 /**
- * Monotonic next-occurrence caches for the whole-document md scan: the link
- * scanner's `]`/`)` probes plus the markup probe cache threaded into raw
- * markup constructs. Because these probes target chars *other* than the one
- * that triggered them, a failed probe re-scans text the scan doesn't consume —
- * uncached (or cached only per line), a `[x](`-per-line document pays a full
- * forward `indexOf` per line, O(n²) across the document. The caches advance
- * forward through the block and inline scans (which visit positions in
- * increasing order), so total probe work is O(n). `PROBE_NOT_FOUND` means the
- * char has no further occurrence.
+ * The scan's `advance_probe` caches: a link's `]` and `)`, and the cache handed to
+ * raw markup constructs. One spans the whole window. Uncached, or cached only per
+ * line, a document with an unclosed `[x](` on every line would search ahead from
+ * each one, O(n²) in all.
  */
 interface MdScanCache {
 	rbracket: number;
@@ -225,6 +214,10 @@ const lex_md_link = (l: Lexer, i: number, line_end: number, cache: MdScanCache):
 	return cp + 1;
 };
 
+/** The chars that start an inline construct in `lex_md_inline`. It skips any other. */
+const MD_INLINE_START = new Uint8Array(128);
+for (const c of '<&`*_~[') MD_INLINE_START[c.charCodeAt(0)] = 1;
+
 /**
  * The inline scan — bold/italic/strikethrough, inline code, links, entities,
  * and raw markup constructs, over `[from, to)`. Markup constructs are
@@ -233,10 +226,6 @@ const lex_md_link = (l: Lexer, i: number, line_end: number, cache: MdScanCache):
  * containers, so container nesting stays valid). Returns the final position,
  * which exceeds `to` only when a paragraph construct spanned lines.
  */
-// the chars that start an inline construct: < & ` * _ ~ [
-const MD_INLINE_START = new Uint8Array(128);
-for (const c of '<&`*_~[') MD_INLINE_START[c.charCodeAt(0)] = 1;
-
 const lex_md_inline = (
 	l: Lexer,
 	from: number,
@@ -365,7 +354,9 @@ const lex_md_fence = (l: Lexer, ls: number, le: number, next: number, end: numbe
 };
 
 /**
- * Lexes one line starting at `ls`, returning the next scan position.
+ * Lexes the line `[ls, le)`, or the whole of a fence or multi-line markup
+ * construct that starts on it, returning the next scan position. `next` is the
+ * start of the following line.
  */
 const lex_md_line = (
 	l: Lexer,
@@ -483,9 +474,7 @@ const parse_snippet_fence = (line: string): { marker: string; info: string } | n
 
 const SHELL_LINE_STARTS = ['$ ', 'cd ', 'npm ', 'gro ', 'cargo ', 'git '];
 
-/**
- * Whether `line` starts, past indentation, like a shell command.
- */
+/** Whether `line` starts, past indentation, like a shell command. */
 const is_shell_line = (line: string): boolean => {
 	const t = line.trimStart();
 	if (SHELL_LINE_STARTS.some((s) => t.startsWith(s))) return true;
@@ -500,9 +489,7 @@ const is_shell_line = (line: string): boolean => {
 	return i > 7 && t.charCodeAt(i) === 61; // =
 };
 
-/**
- * Whether `text` has a `use name::` path, `name` lowercase.
- */
+/** Whether `text` has a `use name::` path, `name` lowercase. */
 const has_rust_use = (text: string): boolean => {
 	for (let i = text.indexOf('use '); i !== -1; i = text.indexOf('use ', i + 1)) {
 		if (i > 0 && is_ascii_word(text.charCodeAt(i - 1))) continue;
@@ -560,13 +547,16 @@ const fence_after = (lines: ReadonlyArray<string>, start: string): string => {
 };
 
 /**
- * Markdown's `snippet_prefix`: a snippet starts inside a fence its first
- * fence line closes. A fence with an info string opens one, so nothing was
- * open; a bare fence closes the fence the previous snippets left open, or
- * else one whose opener the snippet doesn't show — but only when it ends a
- * run of lines (text before it, a blank line or the snippet's end after),
- * since bare fences open plain blocks too — whose language is guessed from
- * the lines. Only fences a snippet showed carry to the next.
+ * Markdown's `snippet_prefix`. The snippet's first fence line decides:
+ *
+ * - With an info string it opens a fence, so none was open before.
+ * - When the previous snippets left a fence open, the snippet starts in it.
+ * - When they left none, a bare one that ends a run of lines (text before it, a
+ *   blank line or the snippet's end after) closes a fence whose opener isn't
+ *   shown, with a language guessed from the lines. Any other opens a plain block.
+ *
+ * Without a fence line, the snippet is in whatever fence the previous ones left
+ * open. Only fences a snippet showed carry to the next.
  */
 const md_snippet_prefix = (lines: ReadonlyArray<string>, state: unknown): SyntaxSnippetPrefix => {
 	const carried = (state as string | null) ?? '';
@@ -589,9 +579,7 @@ const md_snippet_prefix = (lines: ReadonlyArray<string>, state: unknown): Syntax
 	return { prefix, state: fence_after(lines, prefix) };
 };
 
-/**
- * The Markdown language registration for the lexer engine.
- */
+/** Markdown, registered as `md` and `markdown`. */
 export const lexer_md: SyntaxLang = {
 	id: 'md',
 	aliases: ['markdown'],

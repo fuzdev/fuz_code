@@ -13,28 +13,21 @@ import {
 /**
  * CSS lexer.
  *
- * Emits: `comment`, `atrule` (a container wrapping `rule` + prelude), `rule`,
- * `selector`, `string`, `property`, `important`, `function`, `url` (a
- * container), `keyword` (`and`/`not`/`only`/`or` inside at-rule preludes),
- * `number` (with its unit), `color` (`#hex`, aliased to `number`), and
- * `punctuation`.
- *
- * Structure is decided by a brace-context lookahead: from each item, the first
- * top-level `{`, `;`, or `}` (skipping strings, comments, `()`, and `[]`) says
- * whether the item is a qualified rule (its prelude is a `selector`) or a
- * declaration (`property : value`). Because that decision is purely local, the
- * flat main loop nests to any depth, so native CSS nesting works for free.
+ * Structure is decided by a lookahead: from each item, the first top-level `{`,
+ * `;`, or `}` (`scan_to_terminator`) says whether the item is a qualified rule
+ * (its prelude is one `selector` token) or a declaration (`property : value`).
+ * Because that decision is purely local, the flat main loop handles native CSS
+ * nesting to any depth. It also means that a declaration with a `{` in its value,
+ * such as `--x: {a: b}`, reads as a rule.
  *
  * Values (declaration right-hand sides and at-rule preludes) are tokenized
  * sparsely: strings, `url()`, functions, `!important`, `property`-before-colon,
- * numbers with their unit (`20rem`, `-.5em`, `50%`), and `#hex` colors. A
- * value region is known before it's lexed, so a number or `#hex` there can't be
- * a selector part. Bare identifiers (`auto`, `white`, `contents`) stay plain
- * text: telling CSS keywords from custom names would take a word list that
- * drifts as CSS grows.
+ * numbers with their unit (`20rem`, `-.5em`, `50%`), and `#hex` colors. Bare
+ * identifiers (`auto`, `white`, `contents`) stay plain text: telling CSS keywords
+ * from custom names would take a word list that drifts as CSS grows.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
- * comments and blocks extend to end of window.
+ * comments extend to end of window.
  *
  * @module
  */
@@ -54,8 +47,7 @@ const T_KEYWORD = token_type('keyword');
 const T_NUMBER = token_type('number');
 const T_COLOR = token_type('color', 'number');
 
-// at-rule prelude keywords (`@media screen and (...)`), matched
-// case-insensitively without allocating (matching the rest of this file)
+/** Whether `[from, to)` is an at-rule prelude keyword (`@media screen and (...)`), in any case. */
 const is_atrule_keyword = (text: string, from: number, to: number): boolean => {
 	switch (to - from) {
 		case 2:
@@ -69,7 +61,7 @@ const is_atrule_keyword = (text: string, from: number, to: number): boolean => {
 	}
 };
 
-// a css identifier char: letters, digits, `-`, `_`, and non-ASCII
+/** A css identifier char: letters, digits, `-`, `_`, and everything from U+00A0 up. */
 const is_css_ident = (c: number): boolean =>
 	(c >= 97 && c <= 122) || // a-z
 	(c >= 65 && c <= 90) || // A-Z
@@ -78,7 +70,7 @@ const is_css_ident = (c: number): boolean =>
 	c === 95 || // _
 	c >= 0xa0;
 
-// a css identifier start: no leading digit
+/** A css identifier start: an `is_css_ident` char that isn't a digit. */
 const is_css_ident_start = (c: number): boolean =>
 	(c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 45 || c === 95 || c >= 0xa0;
 
@@ -91,15 +83,15 @@ const scan_css_comment = (text: string, i: number, end: number): number => {
 	return close === -1 || close + 2 > end ? end : close + 2;
 };
 
+/** The chars `scan_to_terminator` acts on. It skips any other. */
+const TERMINATOR_SCAN = new Uint8Array(128);
+for (const c of `"'/()[]{;}`) TERMINATOR_SCAN[c.charCodeAt(0)] = 1;
+
 /**
  * From `i`, finds the first top-level `{`, `;`, or `}`, skipping strings,
  * comments, and balanced `()`/`[]`. Returns its index, or `end` when none is
  * found. This is the selector-vs-declaration discriminator.
  */
-// the chars `scan_to_terminator` acts on: " ' / ( ) [ ] { ; }
-const TERMINATOR_SCAN = new Uint8Array(128);
-for (const c of `"'/()[]{;}`) TERMINATOR_SCAN[c.charCodeAt(0)] = 1;
-
 const scan_to_terminator = (text: string, i: number, end: number): number => {
 	let paren = 0;
 	let bracket = 0;
@@ -138,8 +130,7 @@ const scan_to_terminator = (text: string, i: number, end: number): number => {
 /**
  * Returns the exclusive end of the number starting at `i` — an optional sign,
  * digits with an optional fraction and exponent, then a unit (`px`, `%`) — or
- * `-1` when no number starts there. A unit is any identifier run, as in CSS's
- * own dimension token.
+ * `-1` when no number starts there. A unit is any identifier run.
  */
 const scan_css_number = (text: string, i: number, to: number): number => {
 	let j = i;
@@ -206,10 +197,9 @@ const lex_css_numeric = (l: Lexer, i: number, to: number, c: number): number => 
 };
 
 /**
- * Tokenizes a `[from, to)` value region — a declaration right-hand side or an
- * at-rule prelude interior. Emits strings, `url()`, functions, `!important`,
- * `property`-before-colon, numbers, `#hex` colors, punctuation, and (when
- * `is_atrule`) `and`/`not`/`only`/`or` keywords; everything else is plain text.
+ * Tokenizes a `[from, to)` value region: a declaration right-hand side, or
+ * (when `is_atrule`) an at-rule prelude, where `and`/`not`/`only`/`or` are
+ * keywords.
  */
 const lex_css_value = (l: Lexer, from: number, to: number, is_atrule: boolean): void => {
 	const { text } = l;
@@ -280,7 +270,7 @@ const lex_css_value = (l: Lexer, from: number, to: number, is_atrule: boolean): 
 				i = ident_end;
 				continue;
 			}
-			i = ident_end; // plain identifier (color name, unit-bearing token, …)
+			i = ident_end; // plain identifier (`auto`, a color name, …)
 			continue;
 		}
 		if (c === 40 || c === 41 || c === 91 || c === 93 || c === 44 || c === 58 || c === 59) {
@@ -416,7 +406,5 @@ const lex_css = (l: Lexer): void => {
 	l.pos = end;
 };
 
-/**
- * The CSS language registration for the lexer engine.
- */
+/** CSS, registered as `css`. */
 export const lexer_css: SyntaxLang = { id: 'css', lex: lex_css };

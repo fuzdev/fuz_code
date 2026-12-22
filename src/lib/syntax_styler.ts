@@ -9,19 +9,15 @@ import {
 
 export interface SyntaxStylerOptions {
 	/**
-	 * Token-type id space used by the registered lexers. Defaults to the shared
-	 * `token_types_global`, which the built-in lexers intern into — inject a
-	 * separate registry only when every registered lexer interns into that same
-	 * registry.
+	 * The id space of the registered lexers' token types. Every one of them must
+	 * intern into it, and the built-in ones intern into the default, so another
+	 * registry is only for a styler with none of those.
+	 * @default token_types_global
 	 */
 	token_types?: TokenTypeRegistry;
 }
 
-/**
- * A no-op lexer — `plaintext` emits no events, so its text renders escaped but
- * unstyled. Registered on every styler as the explicit "style nothing"
- * language.
- */
+/** A lexer that emits no events, so its text renders escaped but unstyled. */
 const lexer_plaintext: SyntaxLang = {
 	id: 'plaintext',
 	lex: (l) => {
@@ -30,27 +26,25 @@ const lexer_plaintext: SyntaxLang = {
 };
 
 /**
- * Registry and facade over the lexer engine (`lexer.ts`): registers
- * languages, lexes text to a flat event stream, and renders that stream to
- * syntax-styled HTML.
+ * A set of languages, and the methods that lex text with them and render it as
+ * syntax-styled HTML. A new one has only `plaintext`, which leaves text unstyled;
+ * `syntax_styler_global` has every built-in language.
  *
  * @example
  * ```ts
- * import {syntax_styler_global} from '@fuzdev/fuz_code/syntax_styler_global.ts';
+ * import {lexer_ts} from '@fuzdev/fuz_code/lexer_ts.ts';
+ * import {SyntaxStyler} from '@fuzdev/fuz_code/syntax_styler.ts';
  *
- * const html = syntax_styler_global.stylize('const x = 1;', 'ts');
+ * const styler = new SyntaxStyler();
+ * styler.add_lang(lexer_ts);
+ * styler.stylize('let x', 'ts'); // => '<span class="token_keyword">let</span> x'
  * ```
  */
 export class SyntaxStyler {
-	/**
-	 * Registered languages, keyed by id and by each alias.
-	 */
+	/** Registered languages, keyed by id and by each alias. */
 	langs: Map<string, SyntaxLang> = new Map();
 
-	/**
-	 * Token-type id space for this styler's languages.
-	 * See `SyntaxStylerOptions.token_types`.
-	 */
+	/** Where the languages' token types are interned (see `SyntaxStylerOptions.token_types`). */
 	readonly token_types: TokenTypeRegistry;
 
 	constructor(options: SyntaxStylerOptions = {}) {
@@ -59,7 +53,8 @@ export class SyntaxStyler {
 	}
 
 	/**
-	 * Registers a language (and its aliases).
+	 * Registers a language under its id and aliases, replacing any language already
+	 * registered under one of them.
 	 */
 	add_lang(lang: SyntaxLang): void {
 		this.langs.set(lang.id, lang);
@@ -68,17 +63,16 @@ export class SyntaxStyler {
 		}
 	}
 
-	/**
-	 * Whether a language is registered under `id` (its primary id or an alias).
-	 */
+	/** Whether a language is registered under `id` (its primary id or an alias). */
 	has_lang(id: string): boolean {
 		return this.langs.has(id);
 	}
 
 	/**
 	 * Lexes `text` with the language registered as `lang`, returning the flat
-	 * event stream, valid until the next lex (see `lex_syntax`). Throws when
-	 * `lang` is not registered — see `has_lang`.
+	 * event stream, valid until the next lex (see `lex_syntax`).
+	 *
+	 * @throws Error if `lang` is not registered (see `has_lang`)
 	 */
 	lex(text: string, lang: string): LexedSyntax {
 		const l = this.langs.get(lang);
@@ -87,8 +81,9 @@ export class SyntaxStyler {
 	}
 
 	/**
-	 * Generates syntax-styled HTML (spans with `.token_*` classes) from
-	 * `text`. Throws when `lang` is not registered — see `has_lang`.
+	 * Generates syntax-styled HTML (spans with `.token_*` classes) from `text`.
+	 *
+	 * @throws Error if `lang` is not registered (see `has_lang`)
 	 */
 	stylize(text: string, lang: string): string {
 		return render_syntax_html(this.lex(text, lang));

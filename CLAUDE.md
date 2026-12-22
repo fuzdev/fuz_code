@@ -156,7 +156,7 @@ Lexers:
   comments, r/b/c string prefixes
 
 Embedded languages resolve lazily by name through the registry (markdown
-fences → any language; markup `<script>`/`<style>`/`style=`/`on*=`; svelte
+fences → the languages `FENCE_LANGS` lists; markup `<script>`/`<style>`/`style=`/`on*=`; svelte
 `{…}` → ts) via `Lexer.embed`, which caps nesting at `MAX_EMBED_DEPTH` so the
 one cycle in the embed graph — markdown fences embedding markdown — can't
 overflow the stack; past the cap a region stays plain text. A region that ends
@@ -358,7 +358,7 @@ one row, so there is no column to scroll as a unit.
 - scanning helpers - `is_space`, `is_digit`, `is_upper`, `is_ascii_alnum`,
   `is_ascii_word`, `is_hex_digit`, `is_ident_start`, `is_ident`, `scan_ident`,
   `skip_space`, `trim_space_end`, `scan_to_line_end`, `skip_quoted`,
-  `matches_ci`, `advance_probe` (with `PROBE_NOT_FOUND`), `scan_balanced_braces`
+  `matches_ci`, `includes_word`, `advance_probe` (with `PROBE_NOT_FOUND`), `scan_balanced_braces`
 
 **`Code.svelte` props:**
 
@@ -448,7 +448,7 @@ As registered in `syntax_styler_global`:
 ## Development guidelines
 
 1. **No regular expressions in lexers** - char-code scanning, native
-   `indexOf`, keyword `Map` lookups; no `RegExp` anywhere (speed + Rust-twin
+   `indexOf`, `WordIndex` keyword lookups; no `RegExp` anywhere (speed + Rust-twin
    discipline)
 2. **Correct before fast** - a lexer can keep state a regular-expression
    grammar can't (bracket kinds, pending contexts), and classifying by it is

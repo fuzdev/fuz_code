@@ -438,7 +438,7 @@ const prepare_cost_model = async (options: CostModelOptions): Promise<PreparedCo
  * The V8 flags a timing process runs with, which make a run compile the same
  * code at the same points every time: no background compiler or collector
  * threads, and a fixed seed for string hashes, which otherwise move the
- * buckets of the lexers' keyword `Map`s and `Set`s from run to run.
+ * buckets of the lexers' `Map`s and `Set`s from run to run.
  */
 const V8_FLAGS = ['--single-threaded', '--hash-seed=1', '--random-seed=1'];
 

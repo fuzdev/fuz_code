@@ -16,29 +16,18 @@ import {
 } from './lexer.ts';
 
 /**
- * HTML/XML lexer.
+ * HTML/XML lexer, and the scanner `lexer_svelte.ts` builds on. The dialects
+ * differ by a `MarkupLexMode`. HTML has rawtext elements (`script`, `style`),
+ * RCDATA elements (`textarea`, `title`), and css and js embedded in `style=` and
+ * `on*=` attributes. XML has none of these.
  *
- * Emits: flat `comment`, `processing_instruction`, `doctype`, `cdata`, and
- * `entity` (alias `named_entity` for the `&amp;`-style form); a `tag` container
- * holding a nested `tag` (the `<name` opener with `punctuation`/`namespace`
- * children — the name itself stays plain text), `attr_name` (with `namespace`),
- * `attr_value` (spanning the `=` and quotes, which are `punctuation` with
- * `attr_equals`/`attr_quote` aliases, plus entities), and a final
- * `punctuation` closer; `special_attr` containers for `style=`/`on*=`
- * attributes whose `value` embeds css/js; and `script`/`style` region
- * containers wrapping `lang_js`/`lang_css` around embedded language windows.
+ * The structure of the containers:
  *
- * Two registrations share this scanner: `lexer_markup` (`markup`/`html`/
- * `mathml`/`svg`) uses HTML semantics — rawtext elements (`script`, `style`)
- * and RCDATA elements (`textarea`/`title`) plus the `style=`/`on*=` attribute
- * embedding; `lexer_xml` (`xml`/`ssml`/`atom`/`rss`) scans plain XML with
- * neither.
- *
- * HTML-semantics details: a comment ends at the first `-->` (even one
- * containing a second `<!--`); doctypes skip a `[…]` internal subset; CDATA
- * sections inside `<script>`/`<style>` are handed to the embedded language
- * as-is (no `included_cdata` structure — HTML treats them as source text);
- * rawtext close tags accept whitespace before `>` (`</script >`).
+ * - A tag is a `tag` container holding a second `tag` for its `<name` opener,
+ *   where the name itself stays plain text, then its attributes and its closer.
+ * - An `attr_value` spans the `=` and the quotes.
+ * - A `special_attr` wraps a whole `style=` or `on*=` attribute.
+ * - A `script` or `style` container is an element's content, without its tags.
  *
  * Resilience: unterminated comments, processing instructions, doctypes,
  * CDATA sections, tags, quoted attribute values, and rawtext regions all
@@ -71,14 +60,13 @@ const T_PUNCTUATION = token_type('punctuation');
 
 /**
  * Dialect configuration for the shared markup scanner — how html, xml, and
- * svelte differ. Instances are module-level constants (one per dialect) so
- * the scanner stays monomorphic.
+ * svelte differ.
  */
 export interface MarkupLexMode {
 	/**
 	 * Language embedded in `<script>` rawtext regions (resolved through the
 	 * lexer registry at lex time), or null to disable rawtext regions
-	 * entirely (xml).
+	 * entirely, `<style>` and RCDATA ones included (xml).
 	 */
 	script_embed: string | null;
 	/**
@@ -91,27 +79,24 @@ export interface MarkupLexMode {
 	 * expressions live inside them).
 	 */
 	rcdata: boolean;
-	/**
-	 * `style=`/`on*=` attribute embedding (html only).
-	 */
+	/** `style=`/`on*=` attribute embedding (html only). */
 	special_attrs: boolean;
 	/**
 	 * JS-style line and block comments between attributes emit `comment` leaves
-	 * (svelte only — in html/xml a `//` inside a tag is ordinary bogus attribute
-	 * text, not a comment).
+	 * (svelte only).
 	 */
 	attr_comments: boolean;
 	/**
 	 * Lexes a `{…}` expression at `from`, returning the position after it —
-	 * the svelte hook, null for html/xml. `full` enables block/each forms
-	 * (top level); tag and attribute contexts get the simple form.
+	 * the svelte hook, null for html/xml. `full` enables the forms allowed only
+	 * outside tags: blocks and declaration tags.
 	 */
 	lex_expression: ((l: Lexer, from: number, end: number, full: boolean) => number) | null;
 }
 
 /**
- * The html dialect mode — also used by `lexer_md` for raw markup embedded in
- * markdown text.
+ * The html dialect mode, for a lexer that hands raw markup in its text to
+ * `lex_markup_construct`.
  */
 export const MARKUP_MODE_HTML: MarkupLexMode = {
 	script_embed: 'js',
@@ -131,27 +116,25 @@ const MODE_XML: MarkupLexMode = {
 	lex_expression: null
 };
 
-// a tag-name char — anything except whitespace, `>`, `/`, `=`, `$`, `<`, `%`
-// (`$` and `%` are excluded to keep template syntax inert)
+/**
+ * A tag-name char — anything except whitespace, `>`, `/`, `=`, `$`, `<`, `%`
+ * (`$` and `%` are excluded to keep template syntax such as `<%= x %>` inert).
+ */
 const is_tag_name_char = (c: number): boolean =>
 	!is_space(c) && c !== 62 && c !== 47 && c !== 61 && c !== 36 && c !== 60 && c !== 37;
 
-// ends an attribute name — whitespace, `>`, `/`, `=`
+/** Ends an attribute name — whitespace, `>`, `/`, `=`. */
 const is_attr_name_end = (c: number): boolean => is_space(c) || c === 62 || c === 47 || c === 61;
 
-// ends an unquoted attribute value — whitespace, `>`, quotes, `=`
+/** Ends an unquoted attribute value — whitespace, `>`, quotes, `=`. */
 const is_unquoted_value_end = (c: number): boolean =>
 	is_space(c) || c === 62 || c === 34 || c === 39 || c === 61;
 
 /**
- * Monotonic next-occurrence caches for the markup scanner's probes (see
- * `advance_probe`). The scan visits constructs in increasing position order,
- * but its probes (`<`/`{` between constructs, `&` in text gaps and attribute
- * values) target chars the current construct doesn't consume — without the
- * caches, input dense in one probe char but lacking another re-scans the
- * document tail per construct, quadratic in document size. One cache spans a
- * whole window scan (or a whole md document scan, threaded through
- * `lex_markup_construct`); embedded guest windows create their own.
+ * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`.
+ * Without them, input dense in one of these but lacking another re-scans the
+ * document tail per construct, quadratic in document size. Make one per forward
+ * scan of a window and pass it to every `lex_markup_construct` call of that scan.
  */
 export interface MarkupProbeCache {
 	lt: number;
@@ -164,7 +147,8 @@ export const create_markup_probe_cache = (): MarkupProbeCache => ({ lt: -1, brac
 /**
  * Scans an entity reference at the `&` at `i`, returning its exclusive end or
  * -1. Accepts a named form (1–8 case-insensitive alphanumerics, `&…;`) and a
- * numeric form (`&#…;` or `&#x…;`, 1–8 hex digits allowed in both).
+ * numeric form (`&#…;` or `&#x…;`, 1–8 hex digits allowed in both). Names aren't
+ * looked up, and longer ones such as `&rightarrow;` don't match.
  */
 export const scan_entity_end = (text: string, i: number, end: number): number => {
 	let j = i + 1;
@@ -203,8 +187,8 @@ const lex_markup_entities = (l: Lexer, from: number, to: number, cache: MarkupPr
 };
 
 /**
- * Detects a `style` or `on*` attribute name (case-insensitive) in html mode,
- * returning the embed language id or `null`.
+ * Detects a `style` or `on*` attribute name (case-insensitive), returning the
+ * embed language id or `null`.
  */
 const special_attr_lang = (text: string, from: number, to: number): string | null => {
 	const len = to - from;
@@ -318,9 +302,9 @@ const lex_markup_attr_name = (l: Lexer, from: number, to: number, mode: MarkupLe
 };
 
 /**
- * Finds a name span's `ns:` prefix — the run up to the first `:`, containing
- * no whitespace, `>`, or `/`. Returns the namespace end (the index after `:`),
- * or -1.
+ * Finds a name span's `ns:` prefix — the run up to the first `:`. Returns the
+ * namespace end (the index after `:`), or -1 when the span has no `:` or starts
+ * with it.
  */
 const scan_namespace_end = (text: string, from: number, to: number): number => {
 	for (let k = from; k < to; k++) {
@@ -498,14 +482,14 @@ const lex_markup_tag = (
 	return tag_end;
 };
 
-// a rawtext close-tag name boundary — whitespace, `/`, `>`, or the window end
+/** A rawtext close-tag name boundary — whitespace, `/`, `>`, or the window end. */
 const is_rawtext_close_boundary = (text: string, i: number, end: number): boolean => {
 	if (i >= end) return true;
 	const c = text.charCodeAt(i);
 	return is_space(c) || c === 47 || c === 62;
 };
 
-// a tag-name end boundary — the window end or any non-name char
+/** A tag-name end boundary — the window end or any non-name char. */
 const at_name_boundary = (text: string, i: number, end: number): boolean =>
 	i >= end || !is_tag_name_char(text.charCodeAt(i));
 
@@ -544,9 +528,9 @@ const rawtext_name_at = (
  * Lexes a rawtext region from `from` to the matching case-insensitive close
  * tag (`</script` etc. followed by whitespace, `/`, `>`, or the window end),
  * returning the content end — the `<` of the closer, which the main loop then
- * lexes as an ordinary tag. Script/style content embeds js/css inside
- * `script`+`lang_js` / `style`+`lang_css` containers; RCDATA (`textarea`/
- * `title`) content emits entities only.
+ * lexes as an ordinary tag. Script content embeds the mode's language inside
+ * `script` and `script_container`, style content css inside `style` and
+ * `lang_css`; RCDATA (`textarea`/`title`) content emits entities only.
  */
 const lex_markup_rawtext = (
 	l: Lexer,
@@ -592,8 +576,10 @@ const lex_markup_rawtext = (
 };
 
 /**
- * Lexes one `<…` construct at `i`, returning the next scan position.
- * Exported for `lexer_md`, which dispatches raw markup out of markdown text.
+ * Lexes one `<…` construct at `i` — a tag, with its content for a rawtext
+ * element, a comment, doctype, CDATA section, or processing instruction —
+ * returning the next scan position. That is `i + 1`, with nothing emitted, when
+ * the `<` starts none of them. Any other `<!…>` lexes as a tag.
  */
 export const lex_markup_construct = (
 	l: Lexer,
@@ -618,7 +604,7 @@ export const lex_markup_construct = (
 				const c = text.charCodeAt(j);
 				if (c === 62) break; // >
 				if (c === 91) {
-					// [ internal subset — skip to the matching ]
+					// [ internal subset — skip to the first ]
 					const close_bracket = text.indexOf(']', j + 1);
 					j = close_bracket === -1 || close_bracket >= end ? end : close_bracket + 1;
 					continue;
@@ -660,8 +646,8 @@ export const lex_markup_construct = (
 };
 
 /**
- * The shared markup window lexer — lexes `[l.pos, l.end)` per `mode`.
- * The entry point for the html/xml registrations here and for `lexer_svelte`.
+ * The shared markup window lexer — lexes `[l.pos, l.end)` per `mode`, leaving
+ * `l.pos` at `l.end`.
  */
 export const lex_markup_window = (l: Lexer, mode: MarkupLexMode): void => {
 	const { text, end } = l;
@@ -699,9 +685,7 @@ const lex_markup_xml = (l: Lexer): void => {
  */
 type MarkupSnippetRegion = 'script' | 'style' | null;
 
-/**
- * What a markup `snippet_prefix` carries from one snippet to the next.
- */
+/** What a markup `snippet_prefix` carries from one snippet to the next. */
 interface MarkupSnippetState {
 	/**
 	 * The region open after the previous snippets, from the script and style
@@ -709,8 +693,8 @@ interface MarkupSnippetState {
 	 */
 	region: MarkupSnippetRegion;
 	/**
-	 * Whether an earlier snippet showed template markup or a closing
-	 * `</script>`, so a later one without either is past the script.
+	 * Whether an earlier snippet showed a line starting like markup, a `<script>`
+	 * tag included, or a closing `</script>`. Used only when no region is open.
 	 */
 	past_template: boolean;
 }
@@ -789,7 +773,8 @@ const is_css_declaration = (t: string): boolean => {
 
 /**
  * Whether `t`, trimmed, opens a CSS rule: a selector starting with `.`,
- * `#`, `&`, or `:`, ending in `{`, with no `=`, brackets, or `;` between.
+ * `#`, `&`, or `:`, ending in `{`, with no `=`, `;`, parentheses, or braces
+ * between.
  */
 const is_css_rule_open = (t: string): boolean => {
 	const c0 = t.charCodeAt(0);
@@ -801,9 +786,7 @@ const is_css_rule_open = (t: string): boolean => {
 	return true;
 };
 
-/**
- * Whether more of `lines` look like CSS than like script.
- */
+/** Whether more of `lines` look like CSS than like script. */
 const is_css_like = (lines: ReadonlyArray<string>): boolean => {
 	let css = 0;
 	let script = 0;
@@ -891,8 +874,8 @@ const markup_continuation = (lines: ReadonlyArray<string>, region: MarkupSnippet
  * region was open); else the region the previous snippets' tags left open;
  * else a line starting like markup means none; else CSS-like lines (or,
  * with `order_cue`, a place past the template and no script-like line)
- * mean a style, and a script otherwise. Only tags a snippet showed carry to
- * the next.
+ * mean a style, and a script otherwise. Only what a snippet showed carries
+ * to the next, never a guess.
  */
 export const create_markup_snippet_prefix =
 	(options: MarkupSnippetOptions) =>
@@ -932,9 +915,7 @@ export const create_markup_snippet_prefix =
 		};
 	};
 
-/**
- * The HTML markup language registration for the lexer engine.
- */
+/** HTML, registered as `markup`, `html`, `mathml`, and `svg`. */
 export const lexer_markup: SyntaxLang = {
 	id: 'markup',
 	aliases: ['html', 'mathml', 'svg'],
@@ -947,8 +928,8 @@ export const lexer_markup: SyntaxLang = {
 };
 
 /**
- * The XML language registration — the same scanner without HTML's rawtext
- * elements or `style=`/`on*=` attribute embedding.
+ * XML, registered as `xml`, `ssml`, `atom`, and `rss`. It embeds no other
+ * language: `<script>` and `style=` are ordinary markup.
  */
 export const lexer_xml: SyntaxLang = {
 	id: 'xml',
