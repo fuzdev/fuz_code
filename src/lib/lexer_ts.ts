@@ -21,9 +21,8 @@ import {
 /**
  * TypeScript/JavaScript lexer.
  *
- * A `/` is a regex literal or division by the token before it, or by the one
- * before that when it is a `++`, a `--`, or a `!` with no whitespace before it.
- * So a `/` after any `)` is division, even in `if (a) /b/.test(c)`.
+ * A `/` is a regex literal or division by the tokens before it. After a `)` it is
+ * always division, even in `if (a) /b/.test(c)`.
  *
  * Nesting (template interpolations, generic argument lists, types) runs on an
  * explicit frame stack (`TsFrame`), so arbitrarily deep input tokenizes fully
@@ -35,19 +34,12 @@ import {
  * `(x: T)`, `let x: T;` and `): T {` are annotations and `{a: b}`, `a ? b : c`,
  * `case x:` and labels are not. The type then lexes in type mode and ends at
  * the first token that can't continue it. A type alias's body lexes the same
- * way, and so does the rest of an `as` or `satisfies` type when a `<`, `[`, `|`,
- * or `&` follows its first name. In forms like `as {a: A}`, `as readonly A[]`,
- * `as ns.A<B>`, and `as null | A`, `A` lexes as a value. It is a heuristic over
- * tokens, not a parse: at statement level, a name that is first on its line
- * before a `:` reads as a label.
+ * way. After `as` or `satisfies`, some types lex as values instead, such as
+ * `as {a: A}`. It is a heuristic over tokens, not a parse: at statement level, a
+ * name that is first on its line before a `:` reads as a label.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
  * templates, block comments, and interpolations extend to end of window.
- * Interpolation bodies discover their own closing `}` during real tokenization
- * (nothing is prescanned), so constructs that contain a `}` — regex literals,
- * strings, comments — never end an interpolation early. A malformed interior
- * that consumes the closing `}` (say an unterminated block comment) extends the
- * interpolation past it, editor-style.
  *
  * @module
  */
@@ -295,13 +287,11 @@ const scan_ts_number = (text: string, i: number, end: number): number => {
 
 /**
  * Finds the matching `>` for the `<` at `i` (generic argument lists), skipping
- * strings and comments. Bounded by `MAX_SCAN`; returns -1 when unbalanced.
- * Rejects at a `;` outside brackets, at a `&&` or `||`, at a `?` or `:` outside
- * brackets with no `extends` before it, and at any unbalanced `)`/`}`/`]` — without this
- * the scan would run across statement, interpolation, or operand boundaries and
- * misread a later `>` as the match (e.g. two comparisons in `a < b} ${c > (d)`).
- * A `;` inside a bracket is taken as an object type's. The `>` of a `=>` closes
- * nothing, and a match inside a bracket that opened after the `<` rejects.
+ * strings and comments. Returns -1 when there is none within `MAX_SCAN`, or when
+ * a token the body rejects comes first, such as a `&&` or an unbalanced closer.
+ * Without those rejections the scan would run across statement, interpolation, or
+ * operand boundaries and misread a later `>` as the match (e.g. two comparisons
+ * in `a < b} ${c > (d)`).
  */
 const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScanCache): number => {
 	const limit = i + MAX_SCAN < end ? i + MAX_SCAN : end;
@@ -465,9 +455,9 @@ const is_module_rename = (text: string, as_start: number, level: number): boolea
 /**
  * Whether what is before the `:` at `colon` can take a type annotation: a name
  * (optionally with `?` or `!`), or the end of a destructuring pattern. At
- * statement level (`statement`) the name must also follow something on its
- * own line, as in `let x: T`, which a label never does. Reads the text
- * backwards so that the identifier path keeps no state for it.
+ * statement level (`statement`) the name must also follow a word or a comma on
+ * its own line, as in `let x: T`. Reads the text backwards so that the identifier
+ * path keeps no state for it.
  */
 const is_annotated_name = (text: string, colon: number, statement: boolean): boolean => {
 	let j = colon - 1;
@@ -485,6 +475,7 @@ const is_annotated_name = (text: string, colon: number, statement: boolean): boo
 	while (j >= 0 && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j--;
 	if (j < 0) return false;
 	const before = text.charCodeAt(j);
+	// TODO the label in `else a: for (;;) {}` or `do a: for (;;) {}` passes too
 	return is_ident(before) || before === 44;
 };
 
@@ -587,16 +578,20 @@ interface TsFrame {
 	ret_b: number;
 	/**
 	 * Whether a type-mode window finds its own end: it stops before the first
-	 * token that can't continue the type (recorded in `ret_a`), with `depth`
-	 * counting its open `(`/`[`/`{`s, `angle` its `<`s outside them, `expect`
-	 * whether another part of the type must follow, `extended` whether an
-	 * `extends` came that has no `?` yet, without which a `?` is a ternary's and
-	 * ends the type, and `cond` its `?`s waiting for a `:`.
+	 * token that can't continue the type, recorded in `ret_a`. `depth` then
+	 * counts its open `(`/`[`/`{`s.
 	 */
 	self_type: boolean;
+	/** A self-ending type: its open `<`s outside every bracket. */
 	angle: number;
+	/** A self-ending type: whether another part of the type must follow. */
 	expect: boolean;
+	/**
+	 * A self-ending type: whether an `extends` outside every bracket and `<` has
+	 * no `?` yet. Without one, a `?` there is a ternary's and ends the type.
+	 */
 	extended: boolean;
+	/** A self-ending type: its `?`s outside every bracket and `<` that wait for a `:`. */
 	cond: number;
 	/**
 	 * A self-ending type: whether its last top-level `(…)` can be a parameter
@@ -659,9 +654,8 @@ const create_ts_frame = (): TsFrame => ({
 
 /**
  * Pushes a window frame scanning `[from, to)`, reusing the pooled slot at the
- * stack top. `ret`/`ret_a`/`ret_b` are applied when it completes. A nonzero
- * `term` makes the window self-discovering: it terminates at the `term` char
- * that brings `depth` to 0, writing the discovered position to `ret_a`.
+ * stack top. `ret`/`ret_a`/`ret_b` are applied when it completes. `term` and
+ * `depth` are as on `TsFrame`.
  */
 const mac_push_window = (
 	mac: TsMachine,
@@ -806,9 +800,6 @@ const run_ts_template = (mac: TsMachine, frame: TsFrame): boolean => {
 			l.leaf(T_STRING, chunk_start, j);
 			l.open(T_INTERPOLATION, j);
 			l.leaf(T_INTERPOLATION_PUNCTUATION, j, j + 2);
-			// the interpolation body lexes in value mode and discovers its own
-			// closing `}` (terminator mode); the driver's R_INTERP finalize
-			// closes the interpolation and resumes this frame past it
 			mac_push_window(mac, j + 2, to, false, R_INTERP, -1, 0, 125, 1);
 			return false;
 		} else {
@@ -1214,8 +1205,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 
 		// template literals — interpolation-free literals (the common case)
 		// complete inline; only one containing `${…}` pushes a template frame,
-		// whose resume state is fully supplied by the R_TEMPLATE finalize (it
-		// advances past the whole literal), so nothing here needs writing back
+		// whose resume state is supplied by the R_TEMPLATE finalize (it advances
+		// past the whole literal), so only the level stack needs writing back
 		if (c === 96) {
 			if (self_type && frame.depth === 0 && frame.angle === 0) {
 				if (!frame.expect) {
@@ -1408,9 +1399,9 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			c === 59 ||
 			c === 44
 		) {
-			// self-discovery: a `}` at depth 0 ends the window (the driver's
-			// finalize emits it); nested braces keep the depth counter honest —
-			// braces inside strings/comments/regexes/child frames never reach here
+			// self-discovery: a `}` at depth 0 ends the window (the `R_INTERP` finalize
+			// or the `lex_to_brace` host emits it); nested braces keep the depth counter
+			// honest — braces inside strings/comments/regexes/child frames never reach here
 			if (c === term && --frame.depth === 0) {
 				frame.ret_a = i;
 				mac.level_sp = level_sp;
@@ -1643,6 +1634,7 @@ const scan_regex_body = (text: string, i: number, to: number): number => {
 	while (j < to) {
 		const c = text.charCodeAt(j);
 		if (c === 92) {
+			// TODO skips an escaped newline too, so the scan can span lines
 			j += 2;
 			any = true;
 		} else if (c === 10 || c === 13) {
@@ -1748,8 +1740,8 @@ const ts_machines: Array<TsMachine> = [];
 /**
  * Lexes `[from, l.end)` as the root window. A nonzero `term` makes it stop at
  * the `term` char that closes none of its own openers, and a `stop_word`
- * before that word outside every bracket; the return value is the index it
- * stopped at. Otherwise, and when the window runs to its end, `-1`.
+ * before that word outside every bracket. Returns the index it stopped at, or
+ * `-1` when it ran to the end.
  */
 const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): number => {
 	const mac = ts_machines.pop() ?? {

@@ -197,11 +197,9 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 					 * A prepared diff: a `DiffModel` from `create_diff_model`, to reuse
 					 * lexed sides or supply the diff's lines, a `DiffPatchSource` from
 					 * `create_diff_patch_source`, to handle malformed hunks yourself, or
-					 * any other `DiffRowSource`. The props that say how to make a diff
-					 * don't apply to it: `lang`, `syntax_styler`, `max_cost`,
-					 * `a_line_count`, `b_line_count`, and `patch_context`. Replacing a
-					 * patch source (one with `hunks`) with a full one upgrades the view in
-					 * place, as `hunks` describes.
+					 * any other `DiffRowSource`. `lang` and `syntax_styler` don't apply to
+					 * it. Replacing a patch source (one with `hunks`) with a full one
+					 * upgrades the view in place, as `hunks` describes.
 					 */
 					source: DiffRowSource;
 					hunks?: undefined;
@@ -220,8 +218,8 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 					 *
 					 * Replacing the hunks with the `source`, or the `a` and `b`, of the
 					 * same diff upgrades the view in place: `expanded` and `highlight`
-					 * still apply, and the first row in view stays where it was. No
-					 * other change of source restores the scroll position.
+					 * still apply, and the first row in view stays where it was. New hunks
+					 * or an edited text don't restore the scroll position.
 					 */
 					hunks: ReadonlyArray<DiffHunk>;
 					dangerous_raw_html?: undefined;
@@ -244,15 +242,14 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 			 * The id or alias of a language registered in `syntax_styler`, such as
 			 * `'ts'`, also set as the `data-lang` attribute. `null` renders the lines as
 			 * plain text, and so does an unregistered id, which logs an error in DEV.
-			 * With `source`, `data-lang` is the source's own language instead, a
-			 * `DiffModel`'s being its `b` side's.
+			 * Ignored with `source`.
 			 *
 			 * @default 'svelte'
 			 */
 			lang?: string | null;
 			/**
 			 * Whether to render the two versions side by side instead of as one
-			 * unified column. The split view always wraps long lines.
+			 * unified column.
 			 *
 			 * @default false
 			 */
@@ -305,13 +302,12 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 			/**
 			 * With `hunks`, the context the patch was made with, such as `3` for
 			 * `git diff -U3`. It tells when no lines follow the last hunk — see
-			 * `DiffPatchSourceOptions.patch_context`. Ignored without `hunks`.
+			 * `DiffPatchSourceOptions.patch_context`.
 			 */
 			patch_context?: number | null;
 			/**
 			 * Lines whose rows get the `diff_highlight` class — see
-			 * `RenderDiffRowsOptions.highlight`. A change toggles classes on the
-			 * rendered rows rather than re-rendering them.
+			 * `RenderDiffRowsOptions.highlight`.
 			 */
 			highlight?: Array<DiffLineRange>;
 			/**
@@ -375,8 +371,7 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 
 	let el: HTMLDivElement | undefined = $state();
 
-	// the sides re-lex only when their own text or language changes, so a
-	// change of view options re-renders rows from the same lexes
+	// the sides read no view option, so a change of one doesn't lex them again
 	const texts = $derived(dangerous_raw_html == null && !given_source && !hunks);
 	const side_a = $derived(texts ? create_diff_side(a ?? '', { lang, syntax_styler }) : null);
 	const side_b = $derived(texts ? create_diff_side(b ?? '', { lang, syntax_styler }) : null);
@@ -587,7 +582,8 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 	 * moves to the same control of what's still hidden, which replaced it, or to
 	 * its expand-all control when that's the only one left. When nothing of the
 	 * region stays hidden, focus goes to a control of the next count row, else of
-	 * the previous one, else to the root.
+	 * the previous one, else to the root. It goes to the root too when a `children`
+	 * snippet re-rendered those rows.
 	 */
 	const expand_from = async (
 		button: HTMLElement,
@@ -614,7 +610,8 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 			hidden?.querySelector<HTMLElement>(`[data-expand="${direction}"]`) ??
 			hidden?.querySelector<HTMLElement>('[data-expand="all"]');
 		if (!next) {
-			// the other count rows are untouched, so still in the DOM
+			// the other count rows are still in the DOM, unless a `children` snippet
+			// re-rendered them
 			const index = rows.indexOf(row);
 			const after = rows.slice(index + 1).find((r) => r.isConnected);
 			const before = rows

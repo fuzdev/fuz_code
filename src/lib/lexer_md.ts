@@ -594,7 +594,13 @@ const md_snippet_prefix = (lines: ReadonlyArray<string>, state: unknown): Syntax
 	return { prefix, state: fence_after(lines, prefix) };
 };
 
-/** Markdown, registered as `md` and `markdown`. */
+/**
+ * Markdown, registered as `md` and `markdown`.
+ *
+ * A fence's content is styled when the word right after its backticks is one that
+ * `FENCE_LANGS` lists, such as `ts`, and that language is registered. Any other
+ * word leaves it plain, even the id of a language you registered.
+ */
 export const lexer_md: SyntaxLang = {
 	id: 'md',
 	aliases: ['markdown'],

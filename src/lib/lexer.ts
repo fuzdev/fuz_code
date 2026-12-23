@@ -180,8 +180,8 @@ export interface SyntaxLang {
 	 * no `{` of the region's own, for a host whose region ends at that brace
 	 * (a Svelte `{expression}`). Returns the brace's index, leaving `lexer.pos`
 	 * there, or `-1` after lexing to `lexer.end` without meeting one. The lexer
-	 * finds the brace as it tokenizes, so a brace in a string, comment, or regex
-	 * doesn't count. Optional: a host falls back to finding the brace itself.
+	 * finds the brace as it tokenizes, so a brace in a string or comment doesn't
+	 * count. Optional: a host falls back to finding the brace itself.
 	 *
 	 * With a `stop_word`, it also stops before that word where it stands alone
 	 * outside every bracket of the region (the `as` of a Svelte `{#each}`), and

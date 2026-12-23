@@ -26,15 +26,9 @@ import {
  * (`{#if}`/`{:else if}`/`{/each}`/…), `at_directive` (`{@render}`/`{@const}`/…),
  * or `declaration_tag` (`{const …}`/`{let …}`).
  *
- * An expression's closing brace is the one the ts lexer reaches as it tokenizes
- * the interior, so braces nest to any depth and those in strings, templates,
- * comments, and regexes don't count (`{'}'}` works). `{#each}` and `{#await}`
- * split at the `as`/`then` ts stops at the same way, except that type assertions,
- * or a list named `as`, move an `{#each}`'s split to a later `as`
- * (`find_each_as`). Two forms find the brace before lexing instead, by a scan
- * that knows strings, templates, and comments but not regexes
- * (`scan_balanced_braces`): a plain expression that starts with `/`, and an
- * unknown sigil word.
+ * A `}` in a string, template, or comment doesn't close an expression (`{'}'}`
+ * works). One in a regex can, such as after a `)` or in a plain expression that
+ * starts with `/`.
  *
  * Resilience: an unterminated expression extends to the end of the window.
  *
@@ -83,8 +77,8 @@ const lex_ts_interior = (l: Lexer, from: number, to: number): void => {
 /**
  * Finds `word` at bracket-depth 0 in `[from, to)` with identifier boundaries
  * on both sides, skipping strings, templates, and member names. Returns its
- * index or -1 — the `as`/`then` splitter for each/await forms when no ts lexer
- * is registered to find it.
+ * index or -1 — the `as`/`then` splitter for each/await forms when
+ * `Lexer.embed_to_brace` returns `EMBED_UNAVAILABLE`.
  */
 const find_top_level_word = (text: string, from: number, to: number, word: string): number => {
 	let depth = 0;
@@ -174,10 +168,13 @@ const declaration_keyword_len = (text: string, i: number, end: number): number =
  * whitespace-only interior emits nothing.
  *
  * A `stop_word` (`'as'`, `'then'`) also ends the interior before that word at
- * its top level, returning the word's index. `guard_slash` is for an interior
- * that follows the `{` directly: one starting with `/` is then a comment or a
- * malformed closing tag like `{/i}` mid-edit, which ts would read as a regex
- * running past the brace, so the brace is found first.
+ * its top level, returning the word's index.
+ *
+ * `guard_slash` is for an interior that follows the `{` directly. One starting
+ * with `/` can be a malformed closing tag like `{/i}` mid-edit, which ts would
+ * read as a regex running past the brace, so the brace is found first
+ * (`scan_balanced_braces`). A valid regex there that holds a `}`, as in
+ * `<a b={/}/.test(c)}>`, can end the expression early.
  */
 const lex_ts_to_brace = (
 	l: Lexer,
@@ -207,7 +204,7 @@ const lex_ts_to_brace = (
 	l.open(T_LANG_TS, start);
 	let stop = l.embed_to_brace('ts', start, end, stop_word);
 	if (stop === EMBED_UNAVAILABLE) {
-		// no ts lexer to find them: scan for the brace, then the word before it
+		// ts can't be embedded: scan for the brace, then the word before it
 		stop = scan_balanced_braces(text, open, end);
 		if (stop_word !== '') {
 			const word = find_top_level_word(text, start, stop === -1 ? end : stop, stop_word);
@@ -301,7 +298,7 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 			close = lex_ts_to_brace(l, from, keyword_end, end, false, '');
 		}
 	} else {
-		// `{const …}`/`{let …}` — only at top level; never collides with the
+		// `{const …}`/`{let …}` — only outside tags; never collides with the
 		// `@`/`#`/`:`/`/` sigil forms since those first chars can't spell a keyword
 		const decl_len = full ? declaration_keyword_len(text, from + 1, end) : 0;
 		if (decl_len !== 0) {

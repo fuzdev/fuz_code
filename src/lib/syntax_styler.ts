@@ -55,6 +55,9 @@ export class SyntaxStyler {
 	/**
 	 * Registers a language under its id and aliases, replacing any language already
 	 * registered under one of them.
+	 *
+	 * A language that `lang` embeds, such as `ts` and `css` for `lexer_svelte`, must
+	 * be registered too. Without it those regions render unstyled, with no error.
 	 */
 	add_lang(lang: SyntaxLang): void {
 		this.langs.set(lang.id, lang);
@@ -70,7 +73,7 @@ export class SyntaxStyler {
 
 	/**
 	 * Lexes `text` with the language registered as `lang`, returning the flat
-	 * event stream, valid until the next lex (see `lex_syntax`).
+	 * event stream, valid until the next lex by any styler (see `lex_syntax`).
 	 *
 	 * @throws Error if `lang` is not registered (see `has_lang`)
 	 */
@@ -81,7 +84,8 @@ export class SyntaxStyler {
 	}
 
 	/**
-	 * Generates syntax-styled HTML (spans with `.token_*` classes) from `text`.
+	 * Generates syntax-styled HTML from `text`: spans with `.token_*` classes, with
+	 * `&` and `<` in the text escaped (see `render_syntax_html`).
 	 *
 	 * @throws Error if `lang` is not registered (see `has_lang`)
 	 */

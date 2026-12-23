@@ -101,7 +101,6 @@ props go on the `<code>`.
 		});
 	}
 
-	// Generate HTML markup for syntax styling
 	const html_content = $derived.by(() => {
 		if (dangerous_raw_html != null) return dangerous_raw_html;
 		if (!content || styling_disabled) return '';
