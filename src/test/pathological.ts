@@ -64,13 +64,25 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		// that never closes, since the ones after it are escaped
 		name: 'ts_angle_open_template',
 		lang: 'ts',
-		generate: (size) => repeat_to_size('a</\\`>/\n', size)
+		generate: (size) => repeat_to_size('a<{/\\`>/\n', size)
 	},
 	{
 		// the same for the scan each `= (` starts
 		name: 'ts_paren_open_template',
 		lang: 'ts',
 		generate: (size) => repeat_to_size('a=(//\\`)\n', size)
+	},
+	{
+		// each `/` could start a regex, whose class never closes before the line's end
+		name: 'ts_regex_open_class',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('=/[', size)
+	},
+	{
+		// each `/` could start a regex, and to the scan from it every later `/` is escaped
+		name: 'ts_regex_escaped_slash',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('\\/', size)
 	},
 	{
 		// template literals with interpolations nested NESTING_DEPTH deep
@@ -137,6 +149,19 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'svelte_expression_dense',
 		lang: 'svelte',
 		generate: (size) => repeat_to_size('{x}', size)
+	},
+	{
+		// each expression is a ts embed of its own, and the `/` in it could start a regex
+		// whose class never closes before the line's end
+		name: 'svelte_expression_regex_open_class',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('{=/[}', size)
+	},
+	{
+		// the same in attribute values, where the `/` comes first
+		name: 'svelte_attr_regex_open_class',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('<a b={/[}>', size)
 	},
 	{
 		// emphasis-delimiter-dense text — every `*`/`_` probes for a closer

@@ -84,14 +84,28 @@ const scan_css_comment = (text: string, i: number, end: number): number => {
 	return close === -1 || close + 2 > end ? end : close + 2;
 };
 
+/**
+ * Scans an unquoted `url(…)` from the `(` at `i`, returning the exclusive end, or
+ * `-1` when it isn't one. Up to its `)` it holds no comments, strings, or brackets.
+ */
+const scan_css_unquoted_url = (text: string, i: number, end: number): number => {
+	if (i < 3 || !matches_ci(text, i - 3, 'url') || is_css_ident(text.charCodeAt(i - 4))) return -1;
+	let j = i + 1;
+	while (j < end && is_space(text.charCodeAt(j))) j++;
+	const c = text.charCodeAt(j);
+	if (c === 34 || c === 39) return -1;
+	while (j < end && text.charCodeAt(j) !== 41) j++;
+	return j < end ? j + 1 : end;
+};
+
 /** The chars `scan_to_terminator` acts on. It skips any other. */
 const TERMINATOR_SCAN = new Uint8Array(128);
 for (const c of `"'/()[]{;}`) TERMINATOR_SCAN[c.charCodeAt(0)] = 1;
 
 /**
  * From `i`, finds the first top-level `{`, `;`, or `}`, skipping strings,
- * comments, and balanced `()`/`[]`. Returns its index, or `end` when none is
- * found.
+ * comments, unquoted urls, and balanced `()`/`[]`. Returns its index, or `end`
+ * when none is found.
  */
 const scan_to_terminator = (text: string, i: number, end: number): number => {
 	let paren = 0;
@@ -108,8 +122,13 @@ const scan_to_terminator = (text: string, i: number, end: number): number => {
 		} else if (c === 47 && text.charCodeAt(j + 1) === 42) {
 			j = scan_css_comment(text, j, end);
 		} else if (c === 40) {
-			paren++;
-			j++;
+			const url_end = scan_css_unquoted_url(text, j, end);
+			if (url_end === -1) {
+				paren++;
+				j++;
+			} else {
+				j = url_end;
+			}
 		} else if (c === 41) {
 			if (paren > 0) paren--;
 			j++;

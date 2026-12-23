@@ -127,7 +127,7 @@ const F_BLOCK_INTRO = 512; // a `{` after it opens a block, not an object litera
 const F_CASE = 1024; // the next `:` ends a `case`/`default` clause
 const F_CLASS_BODY = 2048; // the next `{` opens a class or interface body
 const F_TYPE_OP = 4096; // continues a type: after it comes another part of the type
-const F_UNIQUE = 8192; // `unique`: like `F_TYPE_OP`, but only where a type must follow
+const F_TYPE_PREFIX = 8192; // starts a type: like `F_TYPE_OP`, but only where a type must follow
 // the flags the keyword path acts on, tested as one
 const F_CTX = F_CLASS_CTX | F_AS | F_IMPORT | F_BLOCK_INTRO | F_CASE | F_CLASS_BODY;
 
@@ -143,8 +143,8 @@ for (const [flag, words] of [
 	[F_BLOCK_INTRO, 'else try finally do'],
 	[F_CASE, 'case default'],
 	[F_CLASS_BODY, 'class interface'],
-	[F_TYPE_OP, 'extends is keyof typeof infer readonly in as asserts new abstract'],
-	[F_UNIQUE, 'unique']
+	[F_TYPE_OP, 'extends is in as'],
+	[F_TYPE_PREFIX, 'keyof typeof infer readonly asserts new abstract unique']
 ] as const) {
 	for (const word of words.split(' ')) WORDS.set(word, (WORDS.get(word) ?? 0) | flag);
 }
@@ -186,15 +186,23 @@ const MAX_SCAN = 600;
  * if its success char (`>` for generics, `)` for arrow params) occurs within its
  * `MAX_SCAN` window, so a probe for that char skips the scans that cannot, which
  * angle- or paren-dense text would otherwise pay for at every occurrence.
+ *
+ * The other two hold what a failed `scan_regex_body` learned about its line.
  */
 interface TsScanCache {
 	next_gt: number;
 	next_rparen: number;
+	/** Where the last failed regex scan of a line's rest ended. */
+	regex_line_end: number;
+	/** A `/` between the last failed scan's own and this index starts no regex. */
+	regex_dead_end: number;
 }
 
 const create_ts_scan_cache = (): TsScanCache => ({
 	next_gt: -1,
-	next_rparen: -1
+	next_rparen: -1,
+	regex_line_end: -1,
+	regex_dead_end: -1
 });
 
 /**
@@ -333,6 +341,8 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 			return -1; // taken as the end of a statement
 		} else if ((c === 38 || c === 124) && text.charCodeAt(j + 1) === c) {
 			return -1; // no type has a `&&` or `||`
+		} else if (group === 0 && c < 95 && is_value_operator(text, j, c)) {
+			return -1;
 		} else if ((c === 63 || c === 58) && group === 0 && !extended) {
 			// a conditional type has an `extends` before its `?` and `:`, a ternary or a property doesn't
 			extended = text.slice(i, j).includes('extends');
@@ -344,6 +354,27 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 	}
 	return -1;
 };
+
+/**
+ * Whether the char `c` at `i`, outside a comment, starts an operator that no type
+ * has: arithmetic, `^`, `!`, or `==`. A `-` counts unless it starts a negative
+ * literal written without a space (`-1`), which it doesn't right after an operand
+ * (`n-1`).
+ */
+const is_value_operator = (text: string, i: number, c: number): boolean =>
+	c === 43 || // +
+	c === 42 || // *
+	c === 47 || // /
+	c === 37 || // %
+	c === 94 || // ^
+	c === 33 || // !
+	(c === 61 && text.charCodeAt(i + 1) === 61) ||
+	(c === 45 &&
+		(!is_number_start(text.charCodeAt(i + 1)) || is_operand_end(text.charCodeAt(i - 1))));
+
+const is_number_start = (c: number): boolean => is_digit(c) || c === 46;
+
+const is_operand_end = (c: number): boolean => is_ident(c) || c === 41 || c === 93;
 
 /**
  * Finds the matching `)` for the `(` at `i`, skipping strings and nested
@@ -456,8 +487,8 @@ const is_module_rename = (text: string, as_start: number, level: number): boolea
  * Whether what is before the `:` at `colon` can take a type annotation: a name
  * (optionally with `?` or `!`), or the end of a destructuring pattern. At
  * statement level (`statement`) the name must also follow a word or a comma on
- * its own line, as in `let x: T`. Reads the text backwards so that the identifier
- * path keeps no state for it.
+ * its own line, as in `let x: T`, but not `else` or `do`. Reads the text backwards
+ * so that the identifier path keeps no state for it.
  */
 const is_annotated_name = (text: string, colon: number, statement: boolean): boolean => {
 	let j = colon - 1;
@@ -475,8 +506,24 @@ const is_annotated_name = (text: string, colon: number, statement: boolean): boo
 	while (j >= 0 && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j--;
 	if (j < 0) return false;
 	const before = text.charCodeAt(j);
-	// TODO the label in `else a: for (;;) {}` or `do a: for (;;) {}` passes too
-	return is_ident(before) || before === 44;
+	if (before === 44) return true;
+	if (!is_ident(before)) return false;
+	// in `else a: for (;;) {}` and `do a: for (;;) {}` the name is a label
+	return !(
+		(text.startsWith('else', j - 3) && !is_ident(text.charCodeAt(j - 4))) ||
+		(text.startsWith('do', j - 1) && !is_ident(text.charCodeAt(j - 2)))
+	);
+};
+
+/**
+ * Whether the name after a `type` that ends at `type_end` is an alias's, with a `=`,
+ * type parameters, or a comment after it. In `import {type A}` or `import type A from`
+ * it isn't.
+ */
+const is_alias_name = (text: string, type_end: number, end: number): boolean => {
+	const name_end = scan_ident(text, skip_space(text, type_end, end), end);
+	const c = text.charCodeAt(skip_space(text, name_end, end));
+	return c === 61 || c === 60 || c === 47;
 };
 
 /** Scans a multi-char operator at `i`, returning its length. */
@@ -873,7 +920,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				// a name where the type is complete starts something else, unless
 				// it is a word that continues a type (`extends`, `is`)
 				const flags = WORD_INDEX.find(text, start, ident_end);
-				const type_op = (flags & F_TYPE_OP) !== 0 || (frame.expect && (flags & F_UNIQUE) !== 0);
+				const type_op =
+					(flags & F_TYPE_OP) !== 0 || (frame.expect && (flags & F_TYPE_PREFIX) !== 0);
 				if (!frame.expect && !type_op) {
 					frame.ret_a = start;
 					mac.level_sp = level_sp;
@@ -1006,7 +1054,9 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						}
 						if (n === 123 || n === 42 || is_ident_start(n)) {
 							keyword_id = T_KEYWORD;
-							if (!type_mode && is_ident_start(n)) frame.flags |= FF_ALIAS;
+							if (!type_mode && is_ident_start(n) && is_alias_name(text, ident_end, to)) {
+								frame.flags |= FF_ALIAS;
+							}
 						}
 						break;
 					}
@@ -1083,7 +1133,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 
 			// generic call: `foo<T>(…)`
-			if (after_c === 60) {
+			if (after_c === 60 && text.charCodeAt(after_ident + 1) !== 61) {
 				const angle_end = scan_balanced_angle(text, after_ident, to, cache);
 				if (angle_end !== -1 && text.charCodeAt(skip_space(text, angle_end + 1, to)) === 40) {
 					l.open(T_GENERIC_FUNCTION, start);
@@ -1150,7 +1200,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 			if (prev !== P_VALUE && prev !== P_DOT) {
 				// regex literal position
-				const body_end = scan_regex_body(text, i, to);
+				const body_end = scan_regex_body(text, i, to, cache);
 				if (body_end !== -1) {
 					let flags_end = body_end + 1;
 					while (flags_end < to) {
@@ -1268,7 +1318,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 		// `.` — member access or spread
 		if (c === 46) {
 			class_ctx = as_ctx = import_ctx = false;
-			if (self_type) frame.expect = true;
+			if (self_type && frame.depth === 0 && frame.angle === 0) frame.expect = true;
 			if (i + 2 < to && text.charCodeAt(i + 1) === 46 && text.charCodeAt(i + 2) === 46) {
 				l.leaf(T_OPERATOR, i, i + 3);
 				i += 3;
@@ -1471,13 +1521,10 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						let before = i - 1;
 						while (before >= 0 && is_space(text.charCodeAt(before))) before--;
 						const b = text.charCodeAt(before);
-						// a `(…)` after `|` or `&`, or one starting with `(`, is a grouped type, not a
-						// parameter list, and neither is an import's
-						frame.params =
-							!is_import &&
-							b !== 124 &&
-							b !== 38 &&
-							text.charCodeAt(skip_space(text, i + 1, to)) !== 40;
+						const first = text.charCodeAt(skip_space(text, i + 1, to));
+						// a `(…)` after `|` or `&`, or one starting with `(` or `<`, is a grouped type,
+						// not a parameter list, and neither is an import's
+						frame.params = !is_import && b !== 124 && b !== 38 && first !== 40 && first !== 60;
 					}
 					frame.depth++;
 				} else if (c === 59 || c === 44) {
@@ -1562,8 +1609,9 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						mac.level_sp = level_sp;
 						return true;
 					}
+					// `expect` stays as it was at the `<`: false after type arguments, and true
+					// after a function type's type parameters, whose `(` is still to come
 					frame.angle -= op_len;
-					if (frame.angle === 0) frame.expect = false;
 				} else if (frame.angle === 0) {
 					const is_arrow = c === 61 && op_len === 2 && text.charCodeAt(i + 1) === 62;
 					if (
@@ -1626,19 +1674,33 @@ const starts_line = (text: string, i: number): boolean => {
  * Scans a regex literal body from the `/` at `i`, returning the index of the
  * closing `/`, or -1 when this isn't a regex literal. Handles character
  * classes and escapes; regex literals never span lines.
+ *
+ * A scan that fails has read the rest of the line, so `cache` keeps a later one on
+ * that line from reading it again. Where the later one meets a `[` or `]`, both are
+ * inside a class or both outside one, so it fails too.
  */
-const scan_regex_body = (text: string, i: number, to: number): number => {
+const scan_regex_body = (text: string, i: number, to: number, cache: TsScanCache): number => {
+	const failed_line = i < cache.regex_line_end;
+	if (failed_line && i < cache.regex_dead_end) return -1;
+	let bracket = -1; // the first
 	let j = i + 1;
 	let in_class = false;
 	let any = false;
 	while (j < to) {
 		const c = text.charCodeAt(j);
 		if (c === 92) {
-			// TODO skips an escaped newline too, so the scan can span lines
+			const escaped = text.charCodeAt(j + 1);
+			if (escaped === 10 || escaped === 13) break;
 			j += 2;
 			any = true;
 		} else if (c === 10 || c === 13) {
-			return -1;
+			break;
+		} else if (bracket === -1 && (c === 91 || c === 93)) {
+			bracket = j;
+			if (failed_line) break;
+			in_class = c === 91;
+			any = true;
+			j++;
 		} else if (in_class) {
 			if (c === 93) in_class = false;
 			j++;
@@ -1653,6 +1715,8 @@ const scan_regex_body = (text: string, i: number, to: number): number => {
 			j++;
 		}
 	}
+	if (!failed_line) cache.regex_line_end = j;
+	cache.regex_dead_end = bracket === -1 ? j : bracket;
 	return -1;
 };
 
@@ -1759,9 +1823,20 @@ const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): n
 	mac.stop_word = stop_word;
 	const { cache } = mac;
 	cache.next_gt = cache.next_rparen = -1;
+	// what a failed regex scan learned holds for any later `/` before the same end, so it
+	// passes from one brace root to the next, unless the host went back
+	const carried = term !== 0 && l.regex_end === l.end && from >= l.regex_from;
+	cache.regex_line_end = carried ? l.regex_line_end : -1;
+	cache.regex_dead_end = carried ? l.regex_dead_end : -1;
 	mac_push_window(mac, from, l.end, false, R_ROOT, -1, 0, term, term === 0 ? 0 : 1);
 	run_ts(mac);
 	const close = mac.stack[0]!.ret_a;
+	if (term !== 0) {
+		l.regex_end = l.end;
+		l.regex_from = close === -1 ? l.end : close;
+		l.regex_line_end = cache.regex_line_end;
+		l.regex_dead_end = cache.regex_dead_end;
+	}
 	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
 	ts_machines.push(mac);

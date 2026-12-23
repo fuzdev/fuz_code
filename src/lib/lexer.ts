@@ -265,6 +265,25 @@ export class Lexer {
 	#embed_depth = 0;
 
 	/**
+	 * The window end that the three fields below hold for. They keep what the ts lexer's
+	 * last failed regex scan learned (`TsScanCache`) from one `lex_to_brace` to the next,
+	 * so that many expressions on a line don't each scan the rest of it.
+	 *
+	 * @internal
+	 */
+	regex_end = -1;
+	/**
+	 * The `TsScanCache` fields below say nothing about a `/` before this index.
+	 *
+	 * @internal
+	 */
+	regex_from = -1;
+	/** @internal */
+	regex_line_end = -1;
+	/** @internal */
+	regex_dead_end = -1;
+
+	/**
 	 * One instance alive for the class's lifetime. V8 holds the hidden class of
 	 * a `Lexer` only through live instances, and `lex_syntax` makes one per call,
 	 * so without this one a major GC between calls clears the hidden class and
@@ -1077,14 +1096,15 @@ export const scan_to_line_end = (text: string, i: number, end: number): number =
 /**
  * Skips a js-style quoted span from the quote at `from`, returning the index
  * after the closing quote. An unterminated span ends at `end`, or at a newline
- * before it for `'` and `"`. Templates span lines, and end at the first unescaped
- * backtick, even one inside a `${…}`.
+ * before it for `'` and `"`. A newline after a backslash continues the span.
+ * Templates span lines, and end at the first unescaped backtick, even one inside
+ * a `${…}`.
  */
 export const skip_quoted = (text: string, from: number, end: number, quote: number): number => {
 	let i = from + 1;
 	while (i < end) {
 		const c = text.charCodeAt(i);
-		if (c === 92) i += 2;
+		if (c === 92) i += text.charCodeAt(i + 1) === 13 && text.charCodeAt(i + 2) === 10 ? 3 : 2;
 		else if (c === quote) return i + 1;
 		else if ((c === 10 || c === 13) && quote !== 96) return i;
 		else i++;

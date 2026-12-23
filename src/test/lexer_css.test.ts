@@ -59,6 +59,17 @@ describe('lexer_css comments and strings', () => {
 		]);
 	});
 
+	test('an escaped newline continues a string, CRLF included', () => {
+		for (const newline of ['\n', '\r\n']) {
+			const string = `"a\\${newline}b"`;
+			assert.deepEqual(picked(`a { content: ${string}; color: red; }`, ['string', 'property']), [
+				['property', 'content'],
+				['string', string],
+				['property', 'color']
+			]);
+		}
+	});
+
 	test('unterminated comment extends to end', () => {
 		const lexed = syntax_styler_global.lex('.a { /* unterminated', 'css');
 		assert.deepEqual(validate_syntax_events(lexed), []);
@@ -78,6 +89,32 @@ describe('lexer_css values', () => {
 			['punctuation', ';'],
 			['punctuation', '}']
 		]);
+	});
+
+	test('an unquoted url holds no comments or strings', () => {
+		for (const url of ['url(/img/*.png)', "url( it's.png )", 'URL(a;b{c})']) {
+			const text = `a { background: ${url}; color: red; }\nb { color: red; }`;
+			assert.deepEqual(picked(text, ['selector', 'property', 'url', 'comment']), [
+				['selector', 'a'],
+				['property', 'background'],
+				['url', url],
+				['property', 'color'],
+				['selector', 'b'],
+				['property', 'color']
+			]);
+		}
+		// a quoted url, or a function whose name ends in `url`, isn't one
+		for (const [value, comments] of [
+			['url( "a)/*" )', []],
+			['curl(/* ); */)', [['comment', '/* ); */']]]
+		] as const) {
+			const text = `a { b: ${value}; }\ne { c: d; }`;
+			assert.deepEqual(
+				picked(text, ['selector', 'comment']),
+				[['selector', 'a'], ...comments, ['selector', 'e']],
+				text
+			);
+		}
 	});
 
 	test('function calls in values', () => {

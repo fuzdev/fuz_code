@@ -127,9 +127,15 @@ const is_tag_name_char = (c: number): boolean =>
 /** Ends an attribute name — whitespace, `>`, `/`, `=`. */
 const is_attr_name_end = (c: number): boolean => is_space(c) || c === 62 || c === 47 || c === 61;
 
-/** Ends an unquoted attribute value — whitespace, `>`, quotes. */
-const is_unquoted_value_end = (c: number): boolean =>
-	is_space(c) || c === 62 || c === 34 || c === 39;
+/** Ends an unquoted html attribute value — whitespace, `>`. */
+const is_unquoted_value_end = (c: number): boolean => is_space(c) || c === 62;
+
+/**
+ * Ends an unquoted svelte attribute value — whitespace, `>`, quotes, `=`, `<`, a
+ * backtick. A `/>` ends one too.
+ */
+const is_unquoted_svelte_value_end = (c: number): boolean =>
+	is_unquoted_value_end(c) || c === 34 || c === 39 || c === 61 || c === 60 || c === 96;
 
 /**
  * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`.
@@ -232,12 +238,10 @@ const lex_markup_expression_value = (
 		let c = 0;
 		while (i < end) {
 			c = text.charCodeAt(i);
-			// svelte ends an unquoted value at `=` and `/>` too, where html doesn't
 			if (
 				c === 123 ||
 				(quote === 0
-					? is_unquoted_value_end(c) ||
-						c === 61 ||
+					? is_unquoted_svelte_value_end(c) ||
 						(c === 47 && i + 1 < end && text.charCodeAt(i + 1) === 62)
 					: c === quote)
 			) {
@@ -596,6 +600,26 @@ const lex_markup_rawtext = (
 };
 
 /**
+ * Scans a comment from the `<!--` at `i`, returning the exclusive end, or `end` when
+ * unterminated. With `html`, `--!>` closes it too, and so does the `>` of `<!-->` and
+ * `<!--->`.
+ */
+const scan_markup_comment = (text: string, i: number, end: number, html: boolean): number => {
+	let j = i + 4;
+	if (html) {
+		const dash = text.charCodeAt(j) === 45 ? 1 : 0;
+		if (text.charCodeAt(j + dash) === 62) return Math.min(j + dash + 1, end);
+	}
+	while (true) {
+		const dashes = text.indexOf('--', j);
+		if (dashes === -1 || dashes >= end) return end;
+		const bang = html && text.charCodeAt(dashes + 2) === 33 ? 1 : 0;
+		if (text.charCodeAt(dashes + 2 + bang) === 62) return Math.min(dashes + 3 + bang, end);
+		j = dashes + 1;
+	}
+};
+
+/**
  * Lexes one `<…` construct at `i`, returning the next scan position. A construct is
  * a comment, doctype, CDATA section, processing instruction, or tag. The opening tag
  * of an element that `mode` treats as rawtext or RCDATA takes the content with it.
@@ -614,8 +638,7 @@ export const lex_markup_construct = (
 	if (c1 === 33) {
 		// <!
 		if (i + 4 <= end && text.startsWith('<!--', i)) {
-			const close = text.indexOf('-->', i + 4);
-			const comment_end = close === -1 || close + 3 > end ? end : close + 3;
+			const comment_end = scan_markup_comment(text, i, end, mode === MARKUP_MODE_HTML);
 			l.leaf(T_COMMENT, i, comment_end);
 			return comment_end;
 		}
@@ -655,11 +678,17 @@ export const lex_markup_construct = (
 		return pi_end;
 	}
 	const after_tag = lex_markup_tag(l, i, end, mode, cache);
-	// rawtext elements — opening tags only; a self-closing slash is ignored
-	// (per HTML parsing, `<script/>` still opens script data)
+	// rawtext elements — opening tags only
 	if (mode.script_embed !== null && after_tag > i + 1 && text.charCodeAt(i + 1) !== 47) {
 		const raw_name = rawtext_name_at(text, i + 1, end, mode.rcdata);
-		if (raw_name !== null) {
+		// HTML ignores a self-closing slash, so `<script/>` still opens script data. In
+		// svelte `/>` ends the element, and `<Script>` is a component. A closed tag's last
+		// events are the leaf of its `>` or `/>`, 3 ints, and a close, 2
+		if (
+			raw_name !== null &&
+			(mode.lex_expression === null ||
+				(text.startsWith(raw_name, i + 1) && l.events[l.events_len - 4] !== after_tag - 2))
+		) {
 			return lex_markup_rawtext(l, raw_name, after_tag, end, mode, cache);
 		}
 	}
@@ -746,8 +775,10 @@ const find_region_tag = (
 		const closing = line.charCodeAt(i + 1) === 47; // /
 		const name = closing ? i + 2 : i + 1;
 		for (const region of ['script', 'style'] as const) {
-			// TODO a longer name such as `<style-guide>` counts too, where `rawtext_name_at` refuses it
-			if (matches_ci(line, name, region) && !is_ascii_word(line.charCodeAt(name + region.length))) {
+			if (
+				matches_ci(line, name, region) &&
+				at_name_boundary(line, name + region.length, line.length)
+			) {
 				return [i, closing, region];
 			}
 		}

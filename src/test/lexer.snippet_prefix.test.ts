@@ -37,6 +37,14 @@ describe('svelte snippet_prefix', () => {
 	test('a tag name has to end there', () => {
 		// `<scripts` is no script tag, and the line starts like markup
 		assert.strictEqual(prefix(lexer_svelte, '<scripts>\n</scripts>'), '');
+		// nor is a custom element's, so no region carries
+		for (const name of ['style-guide', 'script-x']) {
+			assert.deepEqual(prefixes(lexer_svelte, [`<${name}>`, '<p>a</p>', `</${name}>`]), [
+				'',
+				'',
+				''
+			]);
+		}
 	});
 
 	test('a line starting like markup means the template', () => {

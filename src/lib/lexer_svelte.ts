@@ -27,8 +27,7 @@ import {
  * or `declaration_tag` (`{const …}`/`{let …}`).
  *
  * A `}` in a string, template, or comment doesn't close an expression (`{'}'}`
- * works). One in a regex can, such as after a `)` or in a plain expression that
- * starts with `/`.
+ * works). One in a regex can, such as after a `)`.
  *
  * Resilience: an unterminated expression extends to the end of the window.
  *
@@ -170,11 +169,9 @@ const declaration_keyword_len = (text: string, i: number, end: number): number =
  * A `stop_word` (`'as'`, `'then'`) also ends the interior before that word at
  * its top level, returning the word's index.
  *
- * `guard_slash` is for an interior that follows the `{` directly. One starting
- * with `/` can be a malformed closing tag like `{/i}` mid-edit, which ts would
- * read as a regex running past the brace, so the brace is found first
- * (`scan_balanced_braces`). A valid regex there that holds a `}`, as in
- * `<a b={/}/.test(c)}>`, can end the expression early.
+ * `guard_slash` is for an interior that starts with `/` and can be a malformed
+ * closing tag like `{/i}` mid-edit, which ts would read as a regex running past the
+ * brace, so the brace is found first (`scan_balanced_braces`).
  */
 const lex_ts_to_brace = (
 	l: Lexer,
@@ -217,6 +214,20 @@ const lex_ts_to_brace = (
 	const last_end = l.events[l.events_len - 1]!;
 	l.close(last_end > content_end ? last_end : content_end);
 	return stop;
+};
+
+/**
+ * Whether a `/`, a name, and a `}` start at `i`, with any whitespace before the `/` and
+ * the `}`: inside a tag, a malformed closing tag rather than a regex.
+ */
+const is_closing_tag_at = (text: string, i: number, end: number): boolean => {
+	const name_start = skip_space(text, i, end) + 1;
+	if (text.charCodeAt(name_start - 1) !== 47) return false;
+	let j = name_start;
+	while (j < end && is_ident(text.charCodeAt(j))) j++;
+	if (j === name_start) return false;
+	j = skip_space(text, j, end);
+	return j < end && text.charCodeAt(j) === 125;
 };
 
 /**
@@ -311,7 +322,8 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 		} else {
 			nested = false;
 			l.leaf(T_PUNCTUATION, from, from + 1);
-			close = lex_ts_to_brace(l, from, from + 1, end, true, '');
+			const guard_slash = full || is_closing_tag_at(text, from + 1, end);
+			close = lex_ts_to_brace(l, from, from + 1, end, guard_slash, '');
 		}
 	}
 	const expr_end = close === -1 ? end : close + 1;

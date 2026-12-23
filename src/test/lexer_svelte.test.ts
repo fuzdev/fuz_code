@@ -99,6 +99,10 @@ describe('lexer_svelte expressions', () => {
 			['svelte_expression', '{/i}'],
 			['svelte_expression', '{x}']
 		]);
+		assert.deepEqual(picked('{ /a:b}</div>{x}', ['svelte_expression']), [
+			['svelte_expression', '{ /a:b}'],
+			['svelte_expression', '{x}']
+		]);
 		assert.deepEqual(picked('<a b={/c}></a>{x}', ['svelte_expression']), [
 			['svelte_expression', '{/c}'],
 			['svelte_expression', '{x}']
@@ -550,6 +554,41 @@ describe('lexer_svelte tags', () => {
 		]);
 	});
 
+	test('an unquoted value ends at a `<`, a quote, or a backtick', () => {
+		for (const c of ['<', '"', "'", '`']) {
+			assert.deepEqual(picked(`<a b=c${c}d>`, ['attr_value']), [['attr_value', '=c']], c);
+		}
+	});
+
+	test('a value that starts with a regex runs to its own brace', () => {
+		assert.deepEqual(picked('<a b={/}/.test(y)} c={d}>', ['svelte_expression', 'regex']), [
+			['svelte_expression', '{/}/.test(y)}'],
+			['regex', '/}/'],
+			['svelte_expression', '{d}']
+		]);
+		assert.deepEqual(picked('<a b="{/"/.test(x)}" c>t</a>', ['attr_value', 'attr_name']), [
+			['attr_name', 'b'],
+			['attr_value', '="{/"/.test(x)}"'],
+			['attr_name', 'c']
+		]);
+		// a malformed closing tag still ends at its brace
+		assert.deepEqual(picked('<p {/i} title="a/b">', ['svelte_expression', 'attr_name']), [
+			['svelte_expression', '{/i}'],
+			['attr_name', 'title']
+		]);
+		for (const tag of ['{/if }', '{ /if}']) {
+			const text = `<p ${tag}</p>{x}`;
+			assert.deepEqual(
+				picked(text, ['svelte_expression']),
+				[
+					['svelte_expression', tag],
+					['svelte_expression', '{x}']
+				],
+				text
+			);
+		}
+	});
+
 	test('an unterminated quoted value, or an expression in one, extends to the end', () => {
 		for (const text of ['<a b="c {d} e>', '<a b="c {d" e>']) {
 			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
@@ -579,6 +618,27 @@ describe('lexer_svelte regions', () => {
 			['style', 'a{color:red}'],
 			['lang_css', 'a{color:red}'],
 			['property', 'color']
+		]);
+	});
+
+	test('a self-closing script or style has no content', () => {
+		for (const tag of ['<script src="x" />', '<style />', '<script src={x}/>']) {
+			const text = `<svelte:head>${tag}<p>{y}</p></svelte:head>`;
+			assert.deepEqual(picked(text, ['script', 'style']), [], text);
+			assert.deepEqual(picked(text, ['svelte_expression']).at(-1), ['svelte_expression', '{y}']);
+		}
+		// neither ends in a `/>` of its own
+		for (const tag of ['<script src=/>', '<script /* a */>']) {
+			assert.deepEqual(picked(`${tag}let a</script>`, ['script']), [['script', 'let a']], tag);
+		}
+	});
+
+	test('`Script` and `Style` are components', () => {
+		assert.deepEqual(picked('<Script src="x">{a}</Script>', ['script', 'svelte_expression']), [
+			['svelte_expression', '{a}']
+		]);
+		assert.deepEqual(picked('<Style>{a}</Style>', ['style', 'svelte_expression']), [
+			['svelte_expression', '{a}']
 		]);
 	});
 

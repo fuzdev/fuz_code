@@ -72,6 +72,20 @@ describe('lexer_markup tags', () => {
 		]);
 	});
 
+	test('an unquoted value holds quotes', () => {
+		assert.deepEqual(picked("<a onclick=alert('x') c>", ['attr_name', 'value', 'string']), [
+			['attr_name', 'onclick'],
+			['value', "alert('x')"],
+			['string', "'x'"],
+			['attr_name', 'c']
+		]);
+		assert.deepEqual(picked('<a b=c"d e>', ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', '=c"d'],
+			['attr_name', 'e']
+		]);
+	});
+
 	test('self-closing punctuation is one span', () => {
 		assert.deepEqual(tokens_of('<br />').slice(-1), [['punctuation', '/>']]);
 	});
@@ -149,6 +163,19 @@ describe('lexer_markup comments, doctype, cdata, processing instructions', () =>
 
 	test('a comment ends at the first closer', () => {
 		assert.deepEqual(tokens_of('<!-- a <!-- b -->'), [['comment', '<!-- a <!-- b -->']]);
+	});
+
+	test('html closes a comment at `--!>`, and at the `>` of `<!-->` and `<!--->`', () => {
+		for (const comment of ['<!-->', '<!--->', '<!---->', '<!-- a --!>', '<!-- a -- b --->']) {
+			const text = `${comment}<b>-->`;
+			assert.deepEqual(picked(text, ['comment']), [['comment', comment]], comment);
+		}
+		// xml and svelte read to the `-->`
+		for (const lang of ['xml', 'svelte']) {
+			for (const text of ['<!--><b>-->', '<!---><b>-->', '<!-- a --!><b>-->']) {
+				assert.deepEqual(picked(text, ['comment'], lang), [['comment', text]], text);
+			}
+		}
 	});
 
 	test('an unterminated comment extends to the end', () => {
@@ -233,6 +260,11 @@ describe('lexer_markup script and style regions', () => {
 			['script', 'let a'],
 			['keyword', 'let']
 		]);
+	});
+
+	test('a self-closing slash or an uppercase name still opens a region', () => {
+		assert.deepEqual(picked('<script/>let a</script>', ['script']), [['script', 'let a']]);
+		assert.deepEqual(picked('<SCRIPT>let a</SCRIPT>', ['script']), [['script', 'let a']]);
 	});
 
 	test('textarea and title are rcdata: entities only, no tags', () => {

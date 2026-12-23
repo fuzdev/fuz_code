@@ -5,6 +5,7 @@ import { syntax_styler_global } from '#lib/syntax_styler_global.ts';
 import { SyntaxStyler } from '#lib/syntax_styler.ts';
 import { lexer_ts } from '#lib/lexer_ts.ts';
 import {
+	lex_syntax,
 	syntax_events_to_tokens,
 	token_type,
 	validate_syntax_events,
@@ -173,6 +174,52 @@ describe('lexer_ts regex vs division', () => {
 			assert.deepEqual(picked(text, ['regex']), [['regex', '/a/']], text);
 		}
 	});
+
+	test('a regex never spans lines, even past a backslash', () => {
+		assert.deepEqual(picked('x = /a\\\nb/', ['regex']), []);
+	});
+
+	test('a slash that starts no regex leaves a later one on its line', () => {
+		// to the first `/`, the `[` opens a class that never closes
+		for (const text of ['x = /[ = /a/', 'x = /[] + [ = /a/']) {
+			assert.deepEqual(picked(text, ['regex']), [['regex', '/a/']], text);
+		}
+		assert.deepEqual(picked('x = /[ = /[a]\ny = /b/', ['regex']), [['regex', '/b/']]);
+	});
+
+	test('a failed regex scan in one brace root hides no regex from the next', () => {
+		// each case embeds two windows of the text, and the first holds a `/` that starts no regex
+		const cases: Array<{
+			text: string;
+			first: [number, number];
+			second: [number, number];
+			regex: string;
+		}> = [
+			{ text: '=/[}{/a/}', first: [0, 9], second: [5, 9], regex: '/a/' },
+			{ text: '/a/ + /[', first: [5, 8], second: [0, 8], regex: '/a/' }, // going back
+			{ text: '/a/ + /[', first: [0, 8], second: [0, 8], regex: '/a/' }, // the same window again
+			{ text: 'x + /a/ + /[}', first: [0, 13], second: [4, 13], regex: '/a/' }, // from inside the first
+			{ text: '=/[}=/[a]/', first: [0, 8], second: [4, 10], regex: '/[a]/' } // a longer window
+		];
+		for (const { text, first, second, regex } of cases) {
+			const host: SyntaxLang = {
+				id: 'test_host',
+				lex: (l) => {
+					l.embed_to_brace('ts', ...first);
+					l.events_len = 0;
+					l.embed_to_brace('ts', ...second);
+					l.pos = l.end;
+				}
+			};
+			const lexed = lex_syntax(text, host, new Map([['ts', lexer_ts]]));
+			const regexes = syntax_events_to_tokens(lexed).filter((t) => t.type === 'regex');
+			assert.deepEqual(
+				regexes.map((t) => text.slice(t.start, t.end)),
+				[regex],
+				text
+			);
+		}
+	});
 });
 
 describe('lexer_ts identifiers', () => {
@@ -280,6 +327,37 @@ describe('lexer_ts identifiers', () => {
 		}
 	});
 
+	test('operators that no type has rule out a generic call', () => {
+		for (const text of [
+			'f(a <= b, c > (d))',
+			'f(a < b + 1, c > (d))',
+			'f(a<n-1, c>(d))',
+			'f(a < b.length-1, c > (d))',
+			'f(a < b[0]-1, c > (d))',
+			'a < b - c > (d)',
+			'a < b * 2 > (d)',
+			'a < b / 2 > (d)',
+			'a < b % 2 > (d)',
+			'a < b ^ c > (d)',
+			'a < b == c > (d)',
+			'a < b != c > (d)'
+		]) {
+			assert.deepEqual(picked(text, ['generic_function']), [], text);
+		}
+		for (const generic of [
+			'f<-1>',
+			'f<-.5>',
+			'f<A | -1>',
+			'f<<T>() => void>',
+			'f<A | (B & C)>',
+			'f<{-readonly [K in A]+?: B}>',
+			'f</* a + b */ A>'
+		]) {
+			const text = `${generic}(x)`;
+			assert.deepEqual(picked(text, ['generic_function']), [['generic_function', generic]], text);
+		}
+	});
+
 	test('lowercase builtins', () => {
 		assert.deepEqual(picked('console.log(x); const s: unknown = 1;', ['builtin']), [
 			['builtin', 'console'],
@@ -294,6 +372,25 @@ describe('lexer_ts type syntax', () => {
 			['keyword', 'type'],
 			['class_name', 'Foo']
 		]);
+	});
+
+	test('a `type` in an import starts no alias', () => {
+		const types = ['type_name', 'capitalized_identifier'];
+		for (const text of [
+			"import {type A} from 'x'\nconst b = Foo.bar()",
+			"import {type A as b, c} from 'x'\nconst b = Foo.bar()",
+			"import type A from 'x'\nconst b = Foo.bar()"
+		]) {
+			assert.deepEqual(picked(text, types), [['capitalized_identifier', 'Foo']], text);
+		}
+		for (const text of [
+			'export type A = Foo',
+			'type A<T> = Foo',
+			'type A /* c */ = Foo',
+			'import type A = Foo'
+		]) {
+			assert.deepEqual(picked(text, types).at(-1), ['type_name', 'Foo'], text);
+		}
 	});
 
 	test('import type', () => {
@@ -407,6 +504,49 @@ describe('lexer_ts type syntax', () => {
 		]);
 	});
 
+	test('a modifier or `new` on the next line is not part of the type above it', () => {
+		assert.deepEqual(picked('class C {\n\ta: A\n\treadonly b: B\n}', ['type']), [
+			['type', 'A'],
+			['type', 'B']
+		]);
+		assert.deepEqual(picked('let x: A\nabstract class D {}', ['type', 'class_name']), [
+			['type', 'A'],
+			['class_name', 'D']
+		]);
+		assert.deepEqual(picked('let x: A\nnew B()', ['type', 'class_name']), [
+			['type', 'A'],
+			['class_name', 'B']
+		]);
+		// where a type must follow, it starts one
+		for (const type of ['readonly A[]', 'keyof typeof a', 'A |\nkeyof B', 'abstract new () => A']) {
+			assert.deepEqual(picked(`let x: ${type};`, ['type']), [['type', type]], type);
+		}
+	});
+
+	test('a generic function type runs past its type parameters', () => {
+		for (const type of [
+			'<A>(a: A) => B',
+			'new <A>(a: A) => B',
+			'<A extends x.C>(a: A) => B',
+			'<A extends Map<K, V>>(a: A) => B'
+		]) {
+			assert.deepEqual(picked(`let f: ${type} = X;`, ['type']), [['type', type]], type);
+		}
+		assert.deepEqual(picked('type T = <A>(a: A) => B', ['type_name']), [
+			['type_name', 'A'],
+			['type_name', 'A'],
+			['type_name', 'B']
+		]);
+		// type arguments end the type
+		assert.deepEqual(picked('let x: A<b.C>\n(X)', ['type']), [['type', 'A<b.C>']]);
+	});
+
+	test('a grouped generic function type is a return type, not a parameter list', () => {
+		assert.deepEqual(picked('const f = (): (<T>(a: T) => T) => { X }', ['type']), [
+			['type', '(<T>(a: T) => T)']
+		]);
+	});
+
 	test('annotations without an initializer are types', () => {
 		const types = ['type_name', 'constant', 'capitalized_identifier'];
 		for (const [text, expected] of [
@@ -510,6 +650,8 @@ describe('lexer_ts type syntax', () => {
 			'switch (x) { case FOO: break; default: X }',
 			'outer: for (;;) {}',
 			'// c\nouter: for (;;) {}',
+			'if (a) {} else outer: for (;;) {}',
+			'do outer: for (;;) {} while (a)',
 			'x = {a: 1, f() { return a ? B : C; }}'
 		]) {
 			assert.deepEqual(picked(text, ['type_annotation', 'type_name']), [], text);
