@@ -242,6 +242,13 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('cat <<EOF\nx $y $(z)\nEOF\n', size)
 	},
 	{
+		// one heredoc body of short lines with no `$`, so searching the rest of the
+		// text for one from each line is quadratic
+		name: 'bash_heredoc_no_expansion',
+		lang: 'sh',
+		generate: (size) => 'cat <<EOF\n' + repeat_to_size('x\n', size)
+	},
+	{
 		// each `<<` has a one-char delimiter, `'`. Read as plain `'…'`, the rest of the
 		// input is one delimiter word that ends at the `(`, and refusing it there would
 		// rescan it from every `<<`

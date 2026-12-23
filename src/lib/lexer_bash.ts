@@ -28,7 +28,8 @@ import {
  * heredoc aren't recognized.
  *
  * Keywords, builtins, and booleans are recognized by the word alone, not by its
- * position: `done` in `echo done` is a keyword.
+ * position: `done` in `echo done` is a keyword. Word characters right after an expansion or a
+ * string continue its word, so the `done` of `$1done` isn't one.
  *
  * Nesting runs on an explicit frame stack (`BashFrame`), so arbitrarily deep
  * input tokenizes fully without touching the JS call stack.
@@ -106,6 +107,13 @@ const skip_blank = (text: string, from: number, end: number): number => {
 const line_end_of = (text: string, i: number, end: number): number => {
 	const nl = text.indexOf('\n', i);
 	return nl === -1 || nl >= end ? end : nl;
+};
+
+/** Index past the `\n` or `\r\n` at `i`, or `i` when there is none. */
+const skip_line_break = (text: string, i: number): number => {
+	const c = text.charCodeAt(i);
+	if (c === 10) return i + 1;
+	return c === 13 && text.charCodeAt(i + 1) === 10 ? i + 2 : i;
 };
 
 /**
@@ -258,6 +266,12 @@ interface BashFrame {
 	hd_resume: number;
 	/** A `function` keyword awaits its name. */
 	prev_function_kw: boolean;
+	/**
+	 * End of the last expansion, string, or escaped char but a newline or a backtick, or -1.
+	 * Word characters that start there continue its word, so they are no keyword, builtin,
+	 * boolean, function name, or file descriptor. A `#` there starts no comment.
+	 */
+	joined: number;
 	/** Heredocs redirected on the current line, bodies pending. Pooled with the frame. */
 	pending: Array<PendingHeredoc>;
 	/** Drain progress into `pending`. */
@@ -307,6 +321,7 @@ const create_bash_frame = (): BashFrame => ({
 	hd_delim_end: 0,
 	hd_resume: 0,
 	prev_function_kw: false,
+	joined: -1,
 	pending: [],
 	pending_idx: 0,
 	draining: false,
@@ -342,6 +357,7 @@ const mac_push_window = (
 	f.to = to;
 	f.sub = S_NONE;
 	f.prev_function_kw = false;
+	f.joined = -1;
 	if (f.pending.length > 0) f.pending.length = 0;
 	f.pending_idx = 0;
 	f.draining = false;
@@ -442,7 +458,9 @@ interface PendingHeredoc {
  * `frame.to`, emitting `$`-variable leaves (unquoted bodies only) and looking for
  * the closing-delimiter line in the same forward pass. A prescan for it would
  * make nested heredocs quadratic. `j` may be mid-line, on a resume past a
- * substitution.
+ * substitution. In an unquoted body a line ending in an unescaped backslash joins the
+ * next, which then closes only when nothing but such backslashes, and tabs for `<<-`,
+ * came before it.
  *
  * - On the close line, records `frame.hd_delim_start`/`hd_delim_end`/`hd_resume`
  *   and returns the body end (the close line's start).
@@ -457,49 +475,56 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 	const quoted = frame.hd_quoted;
 	let i = j;
 	while (i < to) {
-		const le = line_end_of(text, i, to);
-		// the line's content excludes a trailing `\r` (CRLF)
-		const content_end = le > i && text.charCodeAt(le - 1) === 13 ? le - 1 : le;
 		// a closing line is checked for only at a real line start, so a mid-line
 		// resume finishes its line first
-		if (i === 0 || text.charCodeAt(i - 1) === 10) {
+		if (text.charCodeAt(i - 1) === 10) {
 			// `<<-` allows the close delimiter to be indented by tabs, not spaces;
 			// plain `<<` requires it at column 0. Either way the delimiter must be the
 			// whole (indent-stripped) line — no trailing content, blanks included.
 			let k = i;
-			if (frame.hd_dash) while (k < content_end && text.charCodeAt(k) === 9) k++;
-			if (text.startsWith(delim, k) && k + delim.length === content_end) {
-				frame.hd_delim_start = k;
-				frame.hd_delim_end = k + delim.length;
-				frame.hd_resume = frame.hd_inline ? k + delim.length : le >= to ? to : le + 1;
-				return i;
-			}
-		}
-		if (!quoted) {
-			let p = i;
-			while (p < content_end) {
-				const d = text.indexOf('$', p);
-				if (d === -1 || d >= content_end) break;
-				// an odd run of backslashes before the `$` makes it literal
-				let b = d;
-				while (b > p && text.charCodeAt(b - 1) === 92) b--;
-				if (((d - b) & 1) === 1) {
-					p = d + 1;
-					continue;
+			while (k < to) {
+				const c = text.charCodeAt(k);
+				if (c === 9 && frame.hd_dash) {
+					k++;
+				} else if (c === 92 && !quoted) {
+					// a line of a lone `\` joins to the delimiter's and adds nothing to it
+					const next = skip_line_break(text, k + 1);
+					if (next === k + 1) break;
+					k = next;
+				} else {
+					break;
 				}
-				if (text.charCodeAt(d + 1) === 40) return ~d; // `$(` — suspend
-				p = scan_dollar_var(l, d, to);
-				if (p > content_end) break; // a `${…}` spanned past this line
 			}
-			if (p > content_end) {
-				// a `${…}` ran past this line — resume the walk at the next line start
-				i = p >= to ? to : line_end_of(text, p, to);
-				if (i < to) i++;
-				continue;
+			const e = k + delim.length;
+			if (e <= to && text.startsWith(delim, k)) {
+				const le = line_end_of(text, e, to);
+				// the line's content excludes a trailing `\r` (CRLF)
+				if (e === (le > e && text.charCodeAt(le - 1) === 13 ? le - 1 : le)) {
+					frame.hd_delim_start = k;
+					frame.hd_delim_end = e;
+					frame.hd_resume = frame.hd_inline ? e : le >= to ? to : le + 1;
+					return i;
+				}
 			}
 		}
-		if (le >= to) break;
-		i = le + 1;
+		if (quoted) {
+			i = line_end_of(text, i, to) + 1;
+			continue;
+		}
+		// to the end of the line, and of each line joined to it
+		while (i < to) {
+			const c = text.charCodeAt(i);
+			if (c === 92) {
+				const next = skip_line_break(text, i + 1);
+				i = next === i + 1 ? i + 2 : next;
+			} else if (c === 36) {
+				if (text.charCodeAt(i + 1) === 40) return ~i; // `$(` — suspend
+				i = scan_dollar_var(l, i, to);
+			} else {
+				i++;
+				if (c === 10) break;
+			}
+		}
 	}
 	frame.hd_delim_start = -1;
 	frame.hd_resume = to;
@@ -604,6 +629,7 @@ const run_bash_sub = (mac: BashMachine, frame: BashFrame): boolean => {
 		}
 		l.close(r);
 		frame.i = r;
+		frame.joined = r;
 	}
 	frame.sub = S_NONE;
 	return true;
@@ -631,6 +657,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 	let i = frame.i;
 	let prev_function_kw = frame.prev_function_kw;
+	let joined = frame.joined;
 
 	while (i < to) {
 		const c = text.charCodeAt(i);
@@ -657,7 +684,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// a backslash outside quotes makes the next char literal (`\``, `\'`, `\"`,
 		// `\$`, `\#`), and before a newline continues the line
 		if (c === 92) {
+			const escaped = text.charCodeAt(i + 1);
 			i += 2;
+			// an escaped backtick opens a nested substitution within backticks, so it joins nothing
+			if (escaped !== 10 && escaped !== 96) joined = i;
 			continue;
 		}
 
@@ -669,7 +699,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				i = le;
 				continue;
 			}
-			if (i === 0 || is_space(text.charCodeAt(i - 1))) {
+			if (i !== joined && (i === 0 || is_space(text.charCodeAt(i - 1)))) {
 				const le = scan_to_line_end(text, i, to);
 				l.leaf(T_COMMENT, i, le);
 				i = le;
@@ -692,9 +722,11 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				const e = scan_ansi_c(text, i, to);
 				l.leaf(T_STRING, i, e);
 				i = e;
+				joined = i;
 				continue;
 			}
 			i = scan_dollar_var(l, i, to);
+			joined = i;
 			continue;
 		}
 
@@ -706,6 +738,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				// no substitutions — the whole string completed inline
 				l.close(r);
 				i = r;
+				joined = i;
 				continue;
 			}
 			// suspend mid-string: the submode resume finishes the body
@@ -722,6 +755,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			const e = close === -1 || close >= to ? to : close + 1;
 			l.leaf(T_STRING, i, e);
 			i = e;
+			joined = i;
 			continue;
 		}
 
@@ -739,7 +773,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			// a shift's left operand (`((1<<2))`). Before `>`, `>>`, or one `<` a digit stays a
 			// descriptor even in arithmetic, since `((cmd 4>&-) | …)` is a nested subshell
 			const shifted = frame.arith >= 2 && next === 60 && text.charCodeAt(i + 2) === 60;
-			if ((next === 62 || next === 60) && !shifted) {
+			if ((next === 62 || next === 60) && !shifted && i !== joined) {
 				// `\b\d(?=>>?|<)` — a single-digit file descriptor
 				l.leaf(T_FILE_DESCRIPTOR, i, i + 1);
 				i++;
@@ -758,6 +792,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		if (is_ascii_word(c)) {
 			let wend = i + 1;
 			while (wend < to && is_ascii_word(text.charCodeAt(wend))) wend++;
+			if (i === joined) {
+				i = wend;
+				continue;
+			}
 			if (fn) {
 				l.leaf(T_FUNCTION, i, wend);
 				i = wend;
@@ -1079,6 +1117,7 @@ const run_bash = (mac: BashMachine): void => {
 			l.close(close + 1);
 			parent.i = close + 1;
 		}
+		parent.joined = parent.i;
 	}
 };
 

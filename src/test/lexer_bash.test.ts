@@ -113,6 +113,48 @@ describe('lexer_bash variables and expansions', () => {
 		assert.deepEqual(picked(text, ['command_substitution']), [['command_substitution', text]]);
 	});
 
+	test('text joined to an expansion, a string, or an escaped char is not a word of its own', () => {
+		const types = ['keyword', 'builtin', 'boolean', 'function', 'file_descriptor'];
+		for (const prefix of [
+			'$1',
+			'$@',
+			'${x}',
+			'$(x)',
+			'$((1))',
+			'`x`',
+			'"a"',
+			'"$(x)"',
+			"'a'",
+			"$'a'",
+			'a\\ '
+		]) {
+			for (const word of ['done', 'echo', 'true', 'foo()', '0>f', '0<f']) {
+				assert.deepEqual(picked(prefix + word, types), [], prefix + word);
+			}
+			// a word after a separator is one again
+			assert.deepEqual(
+				picked(`${prefix} done;${prefix}\ndone 2>f`, types),
+				[
+					['keyword', 'done'],
+					['keyword', 'done'],
+					['file_descriptor', '2']
+				],
+				prefix
+			);
+		}
+		// a line continuation, an opened substitution, and a closed heredoc join nothing
+		assert.deepEqual(picked('a \\\ndone', types), [['keyword', 'done']]);
+		assert.deepEqual(picked('$(true)', types), [['boolean', 'true']]);
+		assert.deepEqual(picked('cat <<A <<B\n$(x)\nA\n$(x)\nB\ndone', types), [['keyword', 'done']]);
+		// within backticks an escaped one opens a nested substitution
+		assert.deepEqual(picked('`basename \\`pwd\\``', types), [['builtin', 'pwd']]);
+	});
+
+	test('a `#` after an escaped blank starts no comment', () => {
+		assert.deepEqual(picked('echo a\\ #b done', ['comment', 'keyword']), [['keyword', 'done']]);
+		assert.deepEqual(picked('echo a\\  #b done', ['comment', 'keyword']), [['comment', '#b done']]);
+	});
+
 	test('double-quoted strings expand, single-quoted do not', () => {
 		assert.deepEqual(picked('"$a" \'$a\'', ['string', 'variable']), [
 			['string', '"$a"'],
@@ -378,6 +420,40 @@ describe('lexer_bash heredocs', () => {
 			['variable', '$b'],
 			['variable', '$e']
 		]);
+	});
+
+	test('a body expands after a `${…}` that ends on a later line', () => {
+		assert.deepEqual(picked('cat <<EOF\n${a:-\n} $b\nEOF\n', ['variable']), [
+			['variable', '${a:-\n}'],
+			['variable', '$b']
+		]);
+	});
+
+	test('a line ending in an odd run of backslashes joins the next, which then does not close', () => {
+		for (const [text, heredoc] of [
+			['cat <<EOF\nfoo\\\nEOF\nEOF\ndone', '<<EOF\nfoo\\\nEOF\nEOF'],
+			['cat <<EOF\r\nfoo\\\r\nEOF\r\nEOF\r\ndone', 'foo\\\r\nEOF\r\nEOF'],
+			['cat <<EOF\n$x\\\nEOF\nEOF\ndone', '<<EOF\n$x\\\nEOF\nEOF'],
+			['cat <<EOF\n$(x)\\\nEOF\nEOF\ndone', '<<EOF\n$(x)\\\nEOF\nEOF'],
+			['cat <<EOF\n\\\\\\\nEOF\nEOF\ndone', '<<EOF\n\\\\\\\nEOF\nEOF'],
+			// an even run is escaped backslashes, and a quoted heredoc joins nothing
+			['cat <<EOF\nfoo\\\\\nEOF\ndone', '<<EOF\nfoo\\\\\nEOF'],
+			["cat <<'EOF'\nfoo\\\nEOF\ndone", "<<'EOF'\nfoo\\\nEOF"],
+			// joined to nothing, the delimiter is still the whole line
+			['cat <<EOF\n\\\n\\\nEOF\ndone', '<<EOF\n\\\n\\\nEOF'],
+			['cat <<-EOF\n\t\\\nEOF\ndone', '<<-EOF\n\t\\\nEOF'],
+			['cat <<-EOF\n\\\n\tEOF\ndone', '<<-EOF\n\\\n\tEOF']
+		] as const) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), [], text);
+			assert.deepEqual(
+				picked(text, ['heredoc', 'keyword']),
+				[
+					['heredoc', heredoc],
+					['keyword', 'done']
+				],
+				text
+			);
+		}
 	});
 
 	test('plain << requires the closing delimiter at column 0', () => {
