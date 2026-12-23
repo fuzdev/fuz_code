@@ -21,8 +21,9 @@ import {
 /**
  * TypeScript/JavaScript lexer.
  *
- * A `/` is a regex literal or division by the token before it. Only that one is
- * looked at, so a `/` after any `)` is division, even in `if (a) /b/.test(c)`.
+ * A `/` is a regex literal or division by the token before it, or by the one
+ * before that when it is a `++`, a `--`, or a `!` with no whitespace before it.
+ * So a `/` after any `)` is division, even in `if (a) /b/.test(c)`.
  *
  * Nesting (template interpolations, generic argument lists, types) runs on an
  * explicit frame stack (`TsFrame`), so arbitrarily deep input tokenizes fully
@@ -33,10 +34,12 @@ import {
  * array, class body) and each level's `?`s still waiting for a `:`, so
  * `(x: T)`, `let x: T;` and `): T {` are annotations and `{a: b}`, `a ? b : c`,
  * `case x:` and labels are not. The type then lexes in type mode and ends at
- * the first token that can't continue it. A type alias's body and the tail of
- * an `as` assertion lex the same way. It is a heuristic over tokens, not a
- * parse: at statement level, a name that is first on its line before a `:` reads
- * as a label.
+ * the first token that can't continue it. A type alias's body lexes the same
+ * way, and so does the rest of an `as` or `satisfies` type when a `<`, `[`, `|`,
+ * or `&` follows its first name. In forms like `as {a: A}`, `as readonly A[]`,
+ * `as ns.A<B>`, and `as null | A`, `A` lexes as a value. It is a heuristic over
+ * tokens, not a parse: at statement level, a name that is first on its line
+ * before a `:` reads as a label.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
  * templates, block comments, and interpolations extend to end of window.
@@ -118,7 +121,7 @@ const WORDS: Map<string, number> = words_map(
 );
 
 // a word's value in `WORD_INDEX`: its kind in the low bits, `0` for a word that
-// is only a builtin, and context flags above
+// is only a builtin or `unique`, and context flags above
 const KIND_MASK = 15;
 const F_CLASS_CTX = 16; // puts the lexer in a class-name context for the next identifier
 const F_AS = 32; // the next identifier is a type assertion
@@ -132,6 +135,7 @@ const F_BLOCK_INTRO = 512; // a `{` after it opens a block, not an object litera
 const F_CASE = 1024; // the next `:` ends a `case`/`default` clause
 const F_CLASS_BODY = 2048; // the next `{` opens a class or interface body
 const F_TYPE_OP = 4096; // continues a type: after it comes another part of the type
+const F_UNIQUE = 8192; // `unique`: like `F_TYPE_OP`, but only where a type must follow
 // the flags the keyword path acts on, tested as one
 const F_CTX = F_CLASS_CTX | F_AS | F_IMPORT | F_BLOCK_INTRO | F_CASE | F_CLASS_BODY;
 
@@ -147,7 +151,8 @@ for (const [flag, words] of [
 	[F_BLOCK_INTRO, 'else try finally do'],
 	[F_CASE, 'case default'],
 	[F_CLASS_BODY, 'class interface'],
-	[F_TYPE_OP, 'extends is keyof typeof infer readonly in as asserts new abstract']
+	[F_TYPE_OP, 'extends is keyof typeof infer readonly in as asserts new abstract'],
+	[F_UNIQUE, 'unique']
 ] as const) {
 	for (const word of words.split(' ')) WORDS.set(word, (WORDS.get(word) ?? 0) | flag);
 }
@@ -290,11 +295,13 @@ const scan_ts_number = (text: string, i: number, end: number): number => {
 
 /**
  * Finds the matching `>` for the `<` at `i` (generic argument lists), skipping
- * strings. Bounded by `MAX_SCAN`; returns -1 when unbalanced. Rejects at `;`
- * and at any unbalanced `)`/`}`/`]` — without this the scan would run across
- * statement or interpolation boundaries and misread a later `>` as the match
- * (e.g. two comparisons in `a < b} ${c > (d)`). The `;` rejects an object type
- * with one inside too, and the `>` of a `=>` counts as a closer.
+ * strings and comments. Bounded by `MAX_SCAN`; returns -1 when unbalanced.
+ * Rejects at a `;` outside brackets, at a `&&` or `||`, at a `?` or `:` outside
+ * brackets with no `extends` before it, and at any unbalanced `)`/`}`/`]` — without this
+ * the scan would run across statement, interpolation, or operand boundaries and
+ * misread a later `>` as the match (e.g. two comparisons in `a < b} ${c > (d)`).
+ * A `;` inside a bracket is taken as an object type's. The `>` of a `=>` closes
+ * nothing, and a match inside a bracket that opened after the `<` rejects.
  */
 const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScanCache): number => {
 	const limit = i + MAX_SCAN < end ? i + MAX_SCAN : end;
@@ -303,6 +310,7 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 	if (cache.next_gt >= limit) return -1;
 	let depth = 0;
 	let group = 0; // combined `(`/`{`/`[` nesting — valid input nests properly
+	let extended = false; // searched for once, so many `?`s stay linear
 	let j = i;
 	while (j < limit) {
 		const c = text.charCodeAt(j);
@@ -310,11 +318,20 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 			depth++;
 			j++;
 		} else if (c === 62) {
-			depth--;
-			if (depth === 0) return j;
+			// the `>` of a function type's `=>` is no closer
+			if (text.charCodeAt(j - 1) !== 61) {
+				depth--;
+				if (depth === 0) return group === 0 ? j : -1;
+			}
 			j++;
 		} else if (c === 34 || c === 39 || c === 96) {
-			j = skip_quoted(text, j, end, c);
+			j = skip_quoted(text, j, limit, c);
+		} else if (c === 47 && text.charCodeAt(j + 1) === 47) {
+			while (j < limit && text.charCodeAt(j) !== 10) j++;
+		} else if (c === 47 && text.charCodeAt(j + 1) === 42) {
+			j += 2;
+			while (j < limit && !(text.charCodeAt(j) === 42 && text.charCodeAt(j + 1) === 47)) j++;
+			j += 2;
 		} else if (c === 40 || c === 123 || c === 91) {
 			group++;
 			j++;
@@ -322,8 +339,15 @@ const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScan
 			if (group === 0) return -1;
 			group--;
 			j++;
-		} else if (c === 59) {
+		} else if (c === 59 && group === 0) {
 			return -1; // taken as the end of a statement
+		} else if ((c === 38 || c === 124) && text.charCodeAt(j + 1) === c) {
+			return -1; // no type has a `&&` or `||`
+		} else if ((c === 63 || c === 58) && group === 0 && !extended) {
+			// a conditional type has an `extends` before its `?` and `:`, a ternary or a property doesn't
+			extended = text.slice(i, j).includes('extends');
+			if (!extended) return -1;
+			j++;
 		} else {
 			j++;
 		}
@@ -356,7 +380,7 @@ const scan_balanced_parens = (text: string, i: number, end: number, cache: TsSca
 			if (depth === 0) return j;
 			j++;
 		} else if (c === 34 || c === 39 || c === 96) {
-			j = skip_quoted(text, j, end, c);
+			j = skip_quoted(text, j, limit, c);
 		} else if (c === 123 || c === 91) {
 			group++;
 			j++;
@@ -505,7 +529,7 @@ const scan_operator = (text: string, i: number, end: number): number => {
 			return c2 === 61 ? 2 : 1;
 		case 63: // ?
 			if (c2 === 63) return c3 === 61 ? 3 : 2;
-			return c2 === 46 ? 2 : 1; // ?.
+			return c2 === 46 && !is_digit(c3) ? 2 : 1; // `?.`, but `a?.5:b` is a ternary
 		case 47: // /
 			return c2 === 61 ? 2 : 1;
 		default:
@@ -565,12 +589,14 @@ interface TsFrame {
 	 * Whether a type-mode window finds its own end: it stops before the first
 	 * token that can't continue the type (recorded in `ret_a`), with `depth`
 	 * counting its open `(`/`[`/`{`s, `angle` its `<`s outside them, `expect`
-	 * whether another part of the type must follow, and `cond` its `?`s waiting
-	 * for a `:`.
+	 * whether another part of the type must follow, `extended` whether an
+	 * `extends` came that has no `?` yet, without which a `?` is a ternary's and
+	 * ends the type, and `cond` its `?`s waiting for a `:`.
 	 */
 	self_type: boolean;
 	angle: number;
 	expect: boolean;
+	extended: boolean;
 	cond: number;
 	/**
 	 * A self-ending type: whether its last top-level `(…)` can be a parameter
@@ -624,6 +650,7 @@ const create_ts_frame = (): TsFrame => ({
 	self_type: false,
 	angle: 0,
 	expect: false,
+	extended: false,
 	cond: 0,
 	params: false,
 	flags: 0,
@@ -700,6 +727,7 @@ const mac_push_type = (
 	f.self_type = true;
 	f.angle = 0;
 	f.expect = expect;
+	f.extended = false;
 	f.cond = 0;
 };
 
@@ -853,13 +881,15 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			if (self_type && frame.depth === 0 && frame.angle === 0) {
 				// a name where the type is complete starts something else, unless
 				// it is a word that continues a type (`extends`, `is`)
-				const type_op = (WORD_INDEX.find(text, start, ident_end) & F_TYPE_OP) !== 0;
+				const flags = WORD_INDEX.find(text, start, ident_end);
+				const type_op = (flags & F_TYPE_OP) !== 0 || (frame.expect && (flags & F_UNIQUE) !== 0);
 				if (!frame.expect && !type_op) {
 					frame.ret_a = start;
 					mac.level_sp = level_sp;
 					return true;
 				}
 				frame.expect = type_op;
+				if (type_op && text.startsWith('extends', start)) frame.extended = true;
 			}
 			const was_class_ctx = class_ctx;
 			const was_as_ctx = as_ctx;
@@ -914,25 +944,31 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				continue;
 			}
 
-			if (was_as_ctx && kind === 0 && c !== 35 && (word & F_BUILTIN) === 0) {
+			if (was_as_ctx && kind === 0 && c !== 35) {
 				// `x as Foo` — but `as unknown`/`as string` keep their builtin type
-				l.leaf(T_TYPE_ASSERTION, start, ident_end);
-				if (!type_mode) {
-					// what follows may continue the type: `as Foo<T>`, `as A | B`
-					const tail = text.charCodeAt(skip_space(text, ident_end, to));
-					if (tail === 60 || tail === 91 || tail === 124 || tail === 38) {
-						frame.i = i;
-						frame.prev = prev;
-						frame.prev_code = prev_code;
-						frame.class_ctx = false;
-						frame.as_ctx = false;
-						frame.import_ctx = false;
-						mac.level_sp = level_sp;
-						mac_push_type(mac, ident_end, to, R_TYPE_BARE, 0, false);
-						return false;
-					}
+				const builtin = (word & F_BUILTIN) !== 0;
+				// what follows may continue the type: `as Foo<T>`, `as A | B`. A lowercase
+				// builtin takes no type arguments, so a `<` after one compares
+				const tail = type_mode ? 0 : text.charCodeAt(skip_space(text, ident_end, to));
+				const continues =
+					tail === 91 || tail === 124 || tail === 38 || (tail === 60 && (!builtin || is_upper(c)));
+				if (!builtin || continues) {
+					l.leaf(
+						!builtin ? T_TYPE_ASSERTION : is_upper(c) ? T_CAPITALIZED : T_BUILTIN,
+						start,
+						ident_end
+					);
+					if (!continues) continue;
+					frame.i = i;
+					frame.prev = prev;
+					frame.prev_code = prev_code;
+					frame.class_ctx = false;
+					frame.as_ctx = false;
+					frame.import_ctx = false;
+					mac.level_sp = level_sp;
+					mac_push_type(mac, ident_end, to, R_TYPE_BARE, 0, false);
+					return false;
 				}
-				continue;
 			}
 
 			// keyword classification (with contextual lookaheads)
@@ -1425,8 +1461,17 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			} else if (self_type) {
 				const top = frame.depth === 0;
 				if (c === 123 || c === 40 || c === 91) {
-					// a `{` or `(` where the type is complete is a body or a call
-					if (top && frame.angle === 0 && c !== 91 && !frame.expect) {
+					// `import('a')`: the context is still set right after the word
+					const is_import = c === 40 && import_ctx;
+					// any other `{` or `(` where the type is complete is a body or a call, and a
+					// `[` on a new line starts a statement
+					if (
+						top &&
+						frame.angle === 0 &&
+						!frame.expect &&
+						!is_import &&
+						(c !== 91 || starts_line(text, i))
+					) {
 						frame.ret_a = i;
 						mac.level_sp = level_sp;
 						return true;
@@ -1436,9 +1481,12 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						while (before >= 0 && is_space(text.charCodeAt(before))) before--;
 						const b = text.charCodeAt(before);
 						// a `(…)` after `|` or `&`, or one starting with `(`, is a grouped type, not a
-						// parameter list
+						// parameter list, and neither is an import's
 						frame.params =
-							b !== 124 && b !== 38 && text.charCodeAt(skip_space(text, i + 1, to)) !== 40;
+							!is_import &&
+							b !== 124 &&
+							b !== 38 &&
+							text.charCodeAt(skip_space(text, i + 1, to)) !== 40;
 					}
 					frame.depth++;
 				} else if (c === 59 || c === 44) {
@@ -1532,8 +1580,9 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 					) {
 						// a function type's `=>`, a union, an intersection
 						frame.expect = true;
-					} else if (op_len === 1 && c === 63 && !frame.expect) {
+					} else if (op_len === 1 && c === 63 && !frame.expect && frame.extended) {
 						frame.cond++; // a conditional type
+						frame.extended = false;
 						frame.expect = true;
 					} else if (!(frame.expect && c === 45 && op_len === 1)) {
 						// anything but a negative literal's `-` is not part of a type
@@ -1545,7 +1594,17 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 			l.leaf(T_OPERATOR, i, i + op_len);
 			// `?.` is member access — the next word is a property, not a keyword
-			prev = c === 63 && op_len === 2 && text.charCodeAt(i + 1) === 46 ? P_DOT : P_NONE;
+			if (c === 63 && op_len === 2 && text.charCodeAt(i + 1) === 46) prev = P_DOT;
+			// a postfix `++`, `--`, or `!` leaves a value, so a `/` after it is division. A
+			// `!` after whitespace is a prefix one, as in `if (a) !/b/.test(c)`
+			else if (!(
+				prev === P_VALUE &&
+				(op_len === 2
+					? (c === 43 || c === 45) && text.charCodeAt(i + 1) === c
+					: c === 33 && op_len === 1 && !is_space(text.charCodeAt(i - 1)))
+			)) {
+				prev = P_NONE;
+			}
 			i += op_len;
 			prev_code = next_code;
 			class_ctx = as_ctx = import_ctx = false;
@@ -1560,6 +1619,16 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 	}
 	mac.level_sp = level_sp;
 	return true;
+};
+
+/** Whether only whitespace, a newline included, separates `i` from what is before it. */
+const starts_line = (text: string, i: number): boolean => {
+	for (let j = i - 1; j >= 0; j--) {
+		const c = text.charCodeAt(j);
+		if (c === 10) return true;
+		if (!is_space(c)) return false;
+	}
+	return false;
 };
 
 /**

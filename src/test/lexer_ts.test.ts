@@ -161,6 +161,18 @@ describe('lexer_ts regex vs division', () => {
 	test('regex with slash in character class', () => {
 		assert.deepEqual(picked('x = /[/]/;', ['regex']), [['regex', '/[/]/']]);
 	});
+
+	test('a slash after a postfix `++` or `--` is division, after a prefix one a regex', () => {
+		assert.deepEqual(picked('a++ / b / c; a[0]-- / b / c;', ['regex']), []);
+		assert.deepEqual(picked('x = ++/a/.lastIndex;', ['regex']), [['regex', '/a/']]);
+	});
+
+	test('a slash after a postfix `!` is division, after a prefix one a regex', () => {
+		assert.deepEqual(picked('w! / 2 + h! / 2; m.get(k)! / a / b; a[0]! / b / c;', ['regex']), []);
+		for (const text of ['x = !/a/.test(b);', 'x\n!/a/.test(b)', 'if (x) !/a/.test(b);']) {
+			assert.deepEqual(picked(text, ['regex']), [['regex', '/a/']], text);
+		}
+	});
 });
 
 describe('lexer_ts identifiers', () => {
@@ -233,6 +245,41 @@ describe('lexer_ts identifiers', () => {
 		]);
 	});
 
+	test('object type members and function types stay inside generics', () => {
+		for (const [text, generic] of [
+			['foo<{a: string; b: B}>(x)', 'foo<{a: string; b: B}>'],
+			['foo<() => void>(x)', 'foo<() => void>'],
+			['foo<Map<A, (b: B) => C>>(x)', 'foo<Map<A, (b: B) => C>>'],
+			['foo<A extends B ? C : D>(x)', 'foo<A extends B ? C : D>'],
+			['foo<(a?: A) => B>(x)', 'foo<(a?: A) => B>'],
+			['foo<A, // or B?\n\tC>(x)', 'foo<A, // or B?\n\tC>'],
+			['foo<A /* a || b > */, C>(x)', 'foo<A /* a || b > */, C>']
+		] as const) {
+			assert.deepEqual(picked(text, ['generic_function']), [['generic_function', generic]], text);
+		}
+		assert.deepEqual(picked('new Foo<{a: A; b: () => B}>(x)', ['class_name', 'type_name']), [
+			['class_name', 'Foo'],
+			['type_name', 'A'],
+			['type_name', 'B']
+		]);
+	});
+
+	test('comparisons around brackets are not a generic call', () => {
+		for (const text of [
+			'a < f(() => { b; return c > (d); })',
+			'a < (b > (c))',
+			'i < n && xs.every((x) => { return x; }) && m > (k)',
+			'i < n && xs.every((x) => x) && m > (k)',
+			'i < n || xs.some((x) => x) || m > (k)',
+			'i < n ? xs.map((x) => x) : m > (k)',
+			'a < b ? c => d : e > (f)',
+			'f({a: i < n, b: m > (k)})',
+			'f({a: i < n, b: (x) => x, c: m > (k)})'
+		]) {
+			assert.deepEqual(picked(text, ['generic_function']), [], text);
+		}
+	});
+
 	test('lowercase builtins', () => {
 		assert.deepEqual(picked('console.log(x); const s: unknown = 1;', ['builtin']), [
 			['builtin', 'console'],
@@ -259,6 +306,104 @@ describe('lexer_ts type syntax', () => {
 		assert.deepEqual(picked('x as Foo; y satisfies Baz;', ['type_assertion']), [
 			['type_assertion', 'Foo'],
 			['type_assertion', 'Baz']
+		]);
+	});
+
+	test('what continues a builtin after `as` is a type', () => {
+		const types = ['builtin', 'type_name', 'type_assertion', 'capitalized_identifier'];
+		assert.deepEqual(picked('x as Promise<Foo | Bar>; X', types), [
+			['capitalized_identifier', 'Promise'],
+			['type_name', 'Foo'],
+			['type_name', 'Bar'],
+			['capitalized_identifier', 'X']
+		]);
+		assert.deepEqual(picked('x as string | Foo; X', types), [
+			['builtin', 'string'],
+			['type_name', 'Foo'],
+			['capitalized_identifier', 'X']
+		]);
+		// a lowercase builtin takes no type arguments, so this compares
+		assert.deepEqual(picked('x as number < X', types), [
+			['builtin', 'number'],
+			['capitalized_identifier', 'X']
+		]);
+		// a `?` with no `extends` before it is a ternary's
+		assert.deepEqual(picked('x as string[] ? A : B', types), [
+			['builtin', 'string'],
+			['capitalized_identifier', 'A'],
+			['capitalized_identifier', 'B']
+		]);
+		// even after a conditional type
+		assert.deepEqual(picked('type T = A extends B ? C : D; x as string[] ? E : F', types), [
+			['type_name', 'A'],
+			['type_name', 'C'],
+			['type_name', 'D'],
+			['builtin', 'string'],
+			['capitalized_identifier', 'E'],
+			['capitalized_identifier', 'F']
+		]);
+		// even after a type whose `extends` got no `?`
+		assert.deepEqual(picked('type T = A extends B; x as string[] ? E : F', types), [
+			['type_name', 'A'],
+			['builtin', 'string'],
+			['capitalized_identifier', 'E'],
+			['capitalized_identifier', 'F']
+		]);
+		assert.deepEqual(picked('x as string[] extends A ? B : C; X', types), [
+			['builtin', 'string'],
+			['type_name', 'B'],
+			['type_name', 'C'],
+			['capitalized_identifier', 'X']
+		]);
+		// one `extends` takes one `?`
+		assert.deepEqual(picked('x as string[] extends A ? B : C ? E : F', types), [
+			['builtin', 'string'],
+			['type_name', 'B'],
+			['type_name', 'C'],
+			['capitalized_identifier', 'E'],
+			['capitalized_identifier', 'F']
+		]);
+	});
+
+	test('a `[` on a new line after a complete type starts a statement', () => {
+		const types = ['builtin', 'type_name', 'type_assertion', 'capitalized_identifier'];
+		assert.deepEqual(picked('x as any\n[Foo] = X', types), [
+			['builtin', 'any'],
+			['capitalized_identifier', 'Foo'],
+			['capitalized_identifier', 'X']
+		]);
+		assert.deepEqual(picked('let x: A\n[Foo] = X', types), [
+			['type_name', 'A'],
+			['capitalized_identifier', 'Foo'],
+			['capitalized_identifier', 'X']
+		]);
+		// or an index signature
+		assert.deepEqual(picked('interface A { b: B\n[key: string]: C }', ['type']), [
+			['type', 'B'],
+			['type', 'C']
+		]);
+		// where a type must follow, it opens a tuple
+		assert.deepEqual(picked('let x: A |\n[Foo] = X', types), [
+			['type_name', 'A'],
+			['type_name', 'Foo'],
+			['capitalized_identifier', 'X']
+		]);
+	});
+
+	test('`unique symbol` and import types are whole types', () => {
+		for (const [text, type] of [
+			['let x: unique symbol;', 'unique symbol'],
+			["let x: import('a').B<C> = c;", "import('a').B<C>"],
+			["let x: typeof import('a') = c;", "typeof import('a')"],
+			["const f = (): typeof import('a') => X;", "typeof import('a')"],
+			['let x: A\nunique(x)', 'A'],
+			["let x: A\nimport('a')", 'A']
+		] as const) {
+			assert.deepEqual(picked(text, ['type']), [['type', type]], text);
+		}
+		assert.deepEqual(picked("let x: import('a').B<C> = D;", ['type_name']), [
+			['type_name', 'B'],
+			['type_name', 'C']
 		]);
 	});
 
@@ -457,6 +602,16 @@ describe('lexer_ts decorators and misc', () => {
 			['operator', '...'],
 			['operator', '?.'],
 			['operator', '??']
+		]);
+	});
+
+	test('a `?.` before a digit is a ternary and a number', () => {
+		assert.deepEqual(tokens_of('(a?.5:b)'), [
+			['punctuation', '('],
+			['operator', '?'],
+			['number', '.5'],
+			['operator', ':'],
+			['punctuation', ')']
 		]);
 	});
 });

@@ -60,6 +60,19 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('a=(', size)
 	},
 	{
+		// each `<` starts a generic scan, and to that scan the backtick opens a template
+		// that never closes, since the ones after it are escaped
+		name: 'ts_angle_open_template',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('a</\\`>/\n', size)
+	},
+	{
+		// the same for the scan each `= (` starts
+		name: 'ts_paren_open_template',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('a=(//\\`)\n', size)
+	},
+	{
 		// template literals with interpolations nested NESTING_DEPTH deep
 		name: 'ts_deep_template',
 		lang: 'ts',
@@ -249,12 +262,11 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => 'cat <<EOF\n' + repeat_to_size('x\n', size)
 	},
 	{
-		// each `<<` has a one-char delimiter, `'`. Read as plain `'…'`, the rest of the
-		// input is one delimiter word that ends at the `(`, and refusing it there would
-		// rescan it from every `<<`
+		// a delimiter scan started at any backtick would run to the end of the text, where
+		// the main scan ends each substitution, so `<<` before one is refused unscanned
 		name: 'bash_heredoc_delim_refused',
 		lang: 'sh',
-		generate: (size) => repeat_to_size("<<$'\\''", size) + "'("
+		generate: (size) => repeat_to_size(`<<\`'\\''${'a'.repeat(1000)}\``, size)
 	},
 	{
 		// a cascade of unterminated ```md fences — each embeds the rest of the
