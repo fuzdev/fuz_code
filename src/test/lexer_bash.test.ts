@@ -146,6 +146,9 @@ describe('lexer_bash variables and expansions', () => {
 		assert.deepEqual(picked('a \\\ndone', types), [['keyword', 'done']]);
 		assert.deepEqual(picked('$(true)', types), [['boolean', 'true']]);
 		assert.deepEqual(picked('cat <<A <<B\n$(x)\nA\n$(x)\nB\ndone', types), [['keyword', 'done']]);
+		// nor does an expansion of the text lexed before, whose frame is reused
+		picked('$(x)', types);
+		assert.deepEqual(picked('aa; done', types), [['keyword', 'done']]);
 		// within backticks an escaped one opens a nested substitution
 		assert.deepEqual(picked('`basename \\`pwd\\``', types), [['builtin', 'pwd']]);
 	});
