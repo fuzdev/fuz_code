@@ -294,6 +294,13 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size(`<<\`'\\''${'a'.repeat(1000)}\``, size)
 	},
 	{
+		// a comment in each substitution of one long line, so searching for the line's
+		// end from each is quadratic
+		name: 'bash_backtick_comments',
+		lang: 'sh',
+		generate: (size) => repeat_to_size('`#a`', size)
+	},
+	{
 		// a cascade of unterminated ```md fences — each embeds the rest of the
 		// document as markdown, bounded by the embed depth cap
 		name: 'md_deep_self_embed',

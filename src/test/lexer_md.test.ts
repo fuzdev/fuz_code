@@ -104,6 +104,26 @@ describe('lexer_md fences', () => {
 		]);
 	});
 
+	test('spaces and tabs may follow a closing fence, and nothing else', () => {
+		for (const [close, br] of [
+			['```  ', '\n'],
+			['````\t ', '\n'],
+			['``` ', '\r\n']
+		] as const) {
+			const text = `\`\`\`ts${br}let x;${br}${close}${br}# h`;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);
+			assert.deepEqual(picked(text, ['code_fence', 'lang_ts', 'heading']), [
+				['code_fence', '```ts'],
+				['lang_ts', `${br}let x;${br}`],
+				['code_fence', close],
+				['heading', '# h']
+			]);
+		}
+		assert.deepEqual(picked('```\na\n``` b\n# h', ['code_fence', 'heading']), [
+			['code_fence', '```']
+		]);
+	});
+
 	test('markdown fences self-embed', () => {
 		assert.deepEqual(picked('````md\n# inner\n````', ['lang_md', 'heading']), [
 			['lang_md', '\n# inner\n'],

@@ -87,3 +87,21 @@ for (const { name, lang, generate } of PATHOLOGICAL_CASES) {
 		});
 	});
 }
+
+// Lexers keep their machines between calls, so what a deep input grew must not
+// be paid for again by the calls after it.
+describe('pathological: a large input does not slow the ones after it', () => {
+	for (const { name, lang, generate } of PATHOLOGICAL_CASES) {
+		test(name, () => {
+			syntax_styler_global.lex(generate(SMALL_SIZE * SCALE), lang);
+			let best = Infinity;
+			for (let i = 0; i < 20; i++) {
+				const start = performance.now();
+				syntax_styler_global.lex('a b', lang);
+				best = Math.min(best, performance.now() - start);
+			}
+			// a few microseconds when nothing is carried over
+			assert.isBelow(best, 1, `lexing three chars took ${best.toFixed(1)}ms`);
+		});
+	}
+});

@@ -315,9 +315,10 @@ const is_md_fence_open = (text: string, ls: number, le: number): boolean => {
 /**
  * Lexes a fenced code block from the opening backticks at `ls` (`is_md_fence_open`),
  * returning the position after the block. The close fence is a col-0 line of
- * ≥ the opening count of backticks and nothing else; an unterminated fence
- * extends to the window end. Known info words embed their language inside a
- * `lang_*` container; unknown/absent info leaves the content plain.
+ * ≥ the opening count of backticks, with only spaces and tabs after them; an
+ * unterminated fence extends to the window end. Known info words embed their
+ * language inside a `lang_*` container; unknown/absent info leaves the content
+ * plain.
  */
 const lex_md_fence = (l: Lexer, ls: number, le: number, next: number, end: number): number => {
 	const { text } = l;
@@ -339,7 +340,7 @@ const lex_md_fence = (l: Lexer, ls: number, le: number, next: number, end: numbe
 		if (text.charCodeAt(search) === 96) {
 			let b2 = search;
 			while (b2 < sle && text.charCodeAt(b2) === 96) b2++;
-			if (b2 - search >= count && b2 === sle) {
+			if (b2 - search >= count && !has_inline_content(text, b2, sle)) {
 				close_ls = search;
 				close_le = sle;
 				break;

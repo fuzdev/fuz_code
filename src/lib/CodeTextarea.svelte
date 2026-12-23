@@ -122,12 +122,17 @@ Experimental.
 		caret-color: var(--text_color);
 	}
 
+	/* fuz_css mixes the placeholder's color from `currentcolor`, transparent here */
+	.code_textarea textarea::placeholder {
+		color: color-mix(in oklab, var(--text_color) 50%, transparent);
+	}
+
 	/* The backdrop `pre` holds the highlighted text under the transparent textarea.
 	   It's pulled out of flow so the textarea sizes the box; `inset: 0` fills and
 	   clips it to that box (scroll-synced in JS). It mirrors the textarea's fuz_css
-	   box — the same padding and border width — and overrides what fuz_css sets
-	   differently on a `pre`: `white-space: pre`, and the flow margin that would
-	   otherwise shrink this absolute box. */
+	   box — the same padding and border width — and its wrapping, which breaks a
+	   word longer than the line, and it drops the flow margin that would otherwise
+	   shrink this absolute box. */
 	.code_textarea_backdrop {
 		position: absolute;
 		inset: 0;
@@ -135,6 +140,7 @@ Experimental.
 		padding: var(--space_sm) var(--space_lg); /* fuz_css's textarea padding */
 		border: var(--border_width) var(--border_style) transparent;
 		white-space: pre-wrap;
+		overflow-wrap: break-word;
 		overflow: hidden;
 		pointer-events: none;
 		user-select: none;

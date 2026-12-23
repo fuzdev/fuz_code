@@ -172,12 +172,15 @@ const scan_rust_char = (text: string, from: number, end: number): number => {
 		// escape: \n \\ \' \0 \x7f \u{10FFFF}
 		const e = text.charCodeAt(i + 1);
 		if (e === 117 && text.charCodeAt(i + 2) === 123) {
-			// \u{hex}
-			// TODO the limit counts chars, where Rust's is 6 digits and any number of `_`s
+			// \u{hex}: one to six digits, with any number of `_`s after the first
 			let j = i + 3;
-			const limit = j + 12 < end ? j + 12 : end;
-			while (j < limit && (is_hex_digit(text.charCodeAt(j)) || text.charCodeAt(j) === 95)) j++;
-			if (text.charCodeAt(j) !== 125) return -1;
+			let digits = 0;
+			for (; j < end; j++) {
+				const d = text.charCodeAt(j);
+				if (is_hex_digit(d)) digits++;
+				else if (d !== 95 || digits === 0) break;
+			}
+			if (digits === 0 || digits > 6 || text.charCodeAt(j) !== 125) return -1;
 			i = j + 1;
 		} else if (
 			e === 120 &&

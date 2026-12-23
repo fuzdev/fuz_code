@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, test, assert, afterEach, beforeEach } from 'vitest';
-import { flushSync, hydrate, mount, tick, unmount } from 'svelte';
+import { createRawSnippet, flushSync, hydrate, mount, tick, unmount } from 'svelte';
 import { readFileSync } from 'node:fs';
 
 import CodeDiff from '#lib/CodeDiff.svelte';
@@ -382,6 +382,36 @@ describe("CodeDiff with elide: 'expand': changes, focus, and edge inputs", () =>
 		const root = container.querySelector('.code_diff')!;
 		assert.strictEqual(focused, root);
 		assert.strictEqual(root.getAttribute('tabindex'), '-1');
+	});
+
+	test('focus moves the same way when a children snippet re-renders the rows', async () => {
+		const b = A.replace('line 30\n', 'line thirty\n').replace('line 50\n', 'line fifty\n');
+		const children = createRawSnippet((markup: () => string) => ({
+			render: () => '<div class="custom"></div>',
+			setup: (node) => {
+				$effect(() => {
+					node.innerHTML = markup();
+				});
+			}
+		}));
+		const { container } = mount_diff({ a: A, b, lang: null, elide: 'expand', children });
+		const activate = async (b_start: number): Promise<Element> => {
+			const other = container.querySelector(`.diff_expand:not([data-b-start="${b_start}"])`);
+			const button = count_row(container, b_start).querySelector<HTMLElement>(
+				'[data-expand="all"]'
+			)!;
+			button.focus();
+			button.click();
+			await tick();
+			if (other) assert.isFalse(other.isConnected);
+			return document.activeElement!;
+		};
+		let focused = await activate(34);
+		assert.strictEqual(focused.closest('.diff_expand')?.getAttribute('data-b-start'), '54');
+		focused = await activate(54);
+		assert.strictEqual(focused.closest('.diff_expand')?.getAttribute('data-b-start'), '1');
+		focused = await activate(1);
+		assert.strictEqual(focused, container.querySelector('.code_diff'));
 	});
 
 	test('scroll_to_line on a hunk line or a non-integer line reveals nothing', async () => {

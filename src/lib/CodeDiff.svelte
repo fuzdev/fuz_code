@@ -582,8 +582,7 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 	 * moves to the same control of what's still hidden, which replaced it, or to
 	 * its expand-all control when that's the only one left. When nothing of the
 	 * region stays hidden, focus goes to a control of the next count row, else of
-	 * the previous one, else to the root. It goes to the root too when a `children`
-	 * snippet re-rendered those rows.
+	 * the previous one, else to the root.
 	 */
 	const expand_from = async (
 		button: HTMLElement,
@@ -596,7 +595,6 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 		const end = Number(row.dataset.bEnd);
 		const range = diff_expand_range(start, end, direction, expand_step);
 		const focused = button === document.activeElement;
-		const rows = focused ? [...root.querySelectorAll<HTMLElement>('.diff_expand')] : [];
 		reveal(range);
 		if (!focused) return;
 		await tick();
@@ -610,14 +608,11 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 			hidden?.querySelector<HTMLElement>(`[data-expand="${direction}"]`) ??
 			hidden?.querySelector<HTMLElement>('[data-expand="all"]');
 		if (!next) {
-			// the other count rows are still in the DOM, unless a `children` snippet
-			// re-rendered them
-			const index = rows.indexOf(row);
-			const after = rows.slice(index + 1).find((r) => r.isConnected);
-			const before = rows
-				.slice(0, index)
-				.reverse()
-				.find((r) => r.isConnected);
+			// queried after the render, since a `children` snippet re-renders the other
+			// count rows too
+			const rows = [...root.querySelectorAll<HTMLElement>('.diff_expand[data-b-start]')];
+			const after = rows.find((r) => Number(r.dataset.bStart) > end);
+			const before = rows.findLast((r) => Number(r.dataset.bStart) < start);
 			next =
 				after?.querySelector<HTMLElement>('[data-expand]') ??
 				[...(before?.querySelectorAll<HTMLElement>('[data-expand]') ?? [])].at(-1);

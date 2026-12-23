@@ -117,6 +117,38 @@ const skip_line_break = (text: string, i: number): number => {
 	return c === 13 && text.charCodeAt(i + 1) === 10 ? i + 2 : i;
 };
 
+/** Whether `c` is a shell metacharacter that isn't whitespace. */
+const is_metachar = (c: number): boolean =>
+	c === 124 || // |
+	c === 38 || // &
+	c === 59 || // ;
+	c === 40 || // (
+	c === 41 || // )
+	c === 60 || // <
+	c === 62; // >
+
+/** Whether `c` right before a `(` opens an extglob pattern, such as `@(a|b)`. */
+const is_extglob_op = (c: number): boolean =>
+	c === 33 || // !
+	c === 42 || // *
+	c === 43 || // +
+	c === 63 || // ?
+	c === 64; // @
+
+/**
+ * Whether `i` is where a word would start: at the start of the text, or after whitespace, a
+ * metacharacter, or an unescaped backtick. It can't tell what a `)` or a backtick closed, so
+ * check `BashFrame.joined` first: a word goes on after the `)` of `$(x)`.
+ */
+const is_word_start = (text: string, i: number): boolean => {
+	if (i === 0) return true;
+	const c = text.charCodeAt(i - 1);
+	if (c !== 96) return is_space(c) || is_metachar(c);
+	let j = i - 2;
+	while (text.charCodeAt(j) === 92) j--;
+	return (i - j) % 2 === 0; // no backslash before the backtick, or escaped ones
+};
+
 /**
  * Scans a bash numeric literal from the digit at `i`: hex (`0x…`), base-N
  * (`\d+#[alnum]+`), or plain decimal (`\d+`, covering octal). Returns the
@@ -267,10 +299,11 @@ interface BashFrame {
 	/** A `function` keyword awaits its name. */
 	prev_function_kw: boolean;
 	/**
-	 * Where the last expansion, string, or escaped char ended, or -1. An escaped newline or
-	 * backtick doesn't count. Word characters that start there continue its word, so they are
-	 * no keyword, builtin, boolean, function name, or file descriptor. A `#` there starts no
-	 * comment.
+	 * Where the last expansion, string, escaped char, extglob pattern, or line continuation
+	 * inside a word ended, or -1. An escaped backtick doesn't count, nor does a continuation
+	 * right after one or where no word is under way (`is_word_start`). Word characters that
+	 * start there continue its word, so they are no keyword, builtin, boolean, function name, or
+	 * file descriptor. A `#` there starts no comment.
 	 */
 	joined: number;
 	/** Heredocs redirected on the current line, bodies pending. Pooled with the frame. */
@@ -298,6 +331,13 @@ interface BashFrame {
 	 * whatever follows, so `((a) ; cat <<EOF` is read as the nested subshell it is.
 	 */
 	arith: number;
+	/** Inside a `[[ … ]]`, whose patterns and regexes hold metachars and `#`s as text. */
+	cond: boolean;
+	/**
+	 * Paren depth in an extglob pattern such as `@(a|#b)`, where a `#` is text. None opens in
+	 * a `[[ … ]]`. A negated subshell with no space, `!(a)`, and a product, `2*(a)`, count as one.
+	 */
+	glob: number;
 	ret: number;
 	/** The discovered closing-delimiter position (-1 while undiscovered/unterminated). */
 	ret_a: number;
@@ -329,6 +369,8 @@ const create_bash_frame = (): BashFrame => ({
 	term: 0,
 	depth: 0,
 	arith: 0,
+	cond: false,
+	glob: 0,
 	ret: R_ROOT,
 	ret_a: 0
 });
@@ -357,12 +399,13 @@ const mac_push_window = (
 	f.sub = S_NONE;
 	f.prev_function_kw = false;
 	f.joined = -1;
-	if (f.pending.length > 0) f.pending.length = 0;
 	f.pending_idx = 0;
 	f.draining = false;
 	f.term = term;
 	f.depth = depth;
 	f.arith = ret === R_ARITH ? 2 : 0;
+	f.cond = false;
+	f.glob = 0;
 	f.ret = ret;
 	f.ret_a = ret_a;
 	mac.sp = sp + 1;
@@ -678,10 +721,16 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// a backslash outside quotes makes the next char literal (`\``, `\'`, `\"`,
 		// `\$`, `\#`), and before a newline continues the line
 		if (c === 92) {
-			const escaped = text.charCodeAt(i + 1);
+			const next = skip_line_break(text, i + 1);
+			if (next !== i + 1) {
+				if (i === joined || (text.charCodeAt(i - 1) !== 96 && !is_word_start(text, i)))
+					joined = next;
+				i = next;
+				continue;
+			}
 			i += 2;
 			// an escaped backtick opens a nested substitution within backticks, so it joins nothing
-			if (escaped !== 10 && escaped !== 96) joined = i;
+			if (text.charCodeAt(i - 1) !== 96) joined = i;
 			continue;
 		}
 
@@ -693,10 +742,28 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				i = le;
 				continue;
 			}
-			// TODO bash also starts a comment right after a metachar such as `;`, `|`, or `(`:
-			// the `)` of `$(echo x;#)` is in one, and here it ends the substitution
-			if (i !== joined && (i === 0 || is_space(text.charCodeAt(i - 1)))) {
-				const le = scan_to_line_end(text, i, to);
+			// in arithmetic, `[[ … ]]`, and extglob patterns only whitespace counts, since `$((#`, the
+			// `(#|$)` of a regex, and `@(#a)` start no comment
+			// TODO a `#` after the `)` of `<(x)` or `a=(x)` starts none either, and this takes it for
+			// a comment
+			if (
+				i !== joined &&
+				(frame.arith >= 2 || frame.cond || frame.glob > 0
+					? is_space(text.charCodeAt(i - 1))
+					: is_word_start(text, i))
+			) {
+				let le = i;
+				if (to === l.end) {
+					le = scan_to_line_end(text, i, to);
+				} else {
+					// a backtick window can end before its line does, and a search past its end from
+					// each comment is quadratic
+					while (le < to) {
+						const e = text.charCodeAt(le);
+						if (e === 10 || (e === 13 && text.charCodeAt(le + 1) === 10)) break;
+						le++;
+					}
+				}
 				l.leaf(T_COMMENT, i, le);
 				i = le;
 				continue;
@@ -903,6 +970,29 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			} else if (c === 41 && frame.arith > 0 && --frame.arith === 1) {
 				frame.arith = 0;
 			}
+			if (c === 40) {
+				if (
+					frame.glob > 0 ||
+					(!frame.cond && i !== joined && is_extglob_op(text.charCodeAt(i - 1)))
+				) {
+					frame.glob++;
+				}
+			} else if (c === 41 && frame.glob > 0 && --frame.glob === 0) {
+				joined = i + 1; // the word goes on after the pattern
+			}
+			// the blanks tell the keywords from the `[[:space:]]` of a regex
+			if (c === 91 && text.charCodeAt(i + 1) === 91) {
+				if (i !== joined && is_word_start(text, i) && is_space(text.charCodeAt(i + 2))) {
+					frame.cond = true;
+				}
+			} else if (
+				c === 93 &&
+				text.charCodeAt(i + 1) === 93 &&
+				i !== joined &&
+				is_space(text.charCodeAt(i - 1))
+			) {
+				frame.cond = false;
+			}
 			l.leaf(T_PUNCTUATION, i, i + 1);
 			i++;
 			continue;
@@ -936,22 +1026,15 @@ const scan_heredoc_delim = (text: string, i: number, to: number): number => {
 		} else if (c === 36 && text.charCodeAt(j + 1) === 39) {
 			quote = Q_ANSI_C;
 			j++;
+		} else if (c === 36 && text.charCodeAt(j + 1) === 36) {
+			j++; // `$$` is a pair, so a quote after it is a plain one
 		} else if (c === 39 || c === 34) {
 			quote = c;
 		} else if (c === 92) {
 			const next = text.charCodeAt(j + 1);
 			if (next === 10 || next === 13) break; // a line continuation
 			j++;
-		} else if (
-			is_space(c) ||
-			c === 124 || // |
-			c === 38 || // &
-			c === 59 || // ;
-			c === 40 || // (
-			c === 41 || // )
-			c === 60 || // <
-			c === 62 // >
-		) {
+		} else if (is_space(c) || is_metachar(c)) {
 			break;
 		}
 		j++;
@@ -986,6 +1069,9 @@ const unquote_heredoc_delim = (text: string, from: number, to: number): string =
 			start = j + 2;
 			j++; // past the `'`
 			continue;
+		} else if (quote === 0 && c === 36 && next === 36) {
+			j++; // a `$$` pair, as in `scan_heredoc_delim`
+			continue;
 		} else if (quote === 0 ? c === 39 || c === 34 : c === (quote === Q_ANSI_C ? 39 : quote)) {
 			quote = quote === 0 ? c : 0;
 		} else if (c === 92 && (quote === 0 || is_escaped_in_quote(next, quote))) {
@@ -1000,6 +1086,19 @@ const unquote_heredoc_delim = (text: string, from: number, to: number): string =
 		start = j + 1;
 	}
 	return out + text.slice(start, to);
+};
+
+/**
+ * Whether the delimiter word `[from, to)`, which unquotes to nothing, is closed quotes,
+ * such as `''` or `$""`. The other such words end in an open quote or a lone backslash, so
+ * they hold an odd number of chars that aren't `$`.
+ */
+const is_empty_quotes = (text: string, from: number, to: number): boolean => {
+	let count = 0;
+	for (let i = from; i < to; i++) {
+		if (text.charCodeAt(i) !== 36) count++;
+	}
+	return count % 2 === 0;
 };
 
 /**
@@ -1028,11 +1127,15 @@ const lex_bash_heredoc_start = (
 	// after a long scan, repeated at each `<<` the scan passed over, is quadratic.
 	if (c === 35 || c === 96 || (c === 36 && (c1 === 40 || c1 === 123))) return -1;
 	const delim_token_end = scan_heredoc_delim(text, k, to);
+	if (delim_token_end === k) return -1; // no delimiter word
+	// empty for `<<''`, which the first empty line closes
 	const delim = unquote_heredoc_delim(text, k, delim_token_end);
-	if (delim === '') return -1; // no delimiter word, or an empty one (`<<''`)
+	// an opening quote with nothing after it on the line, whose string runs past it
+	if (delim === '' && !is_empty_quotes(text, k, delim_token_end)) return -1;
 
 	const after = skip_blank(text, delim_token_end, to);
-	const contiguous = after >= to || text.charCodeAt(after) === 10;
+	const body_start = skip_line_break(text, after);
+	const contiguous = after >= to || (body_start !== after && body_start <= to);
 	const quoted = delim.length !== delim_token_end - k; // any quoting stops expansion
 
 	// non-contiguous, or another heredoc already queued: defer the body so the
@@ -1048,7 +1151,6 @@ const lex_bash_heredoc_start = (
 		l.leaf(T_HEREDOC_DELIMITER, i, delim_token_end);
 		return delim_token_end;
 	}
-	const body_start = after + 1; // past the newline
 	// the window resumes at the closing delimiter's end; the rest of its line
 	// (the newline) scans normally
 	l.open(T_HEREDOC, i);
@@ -1086,6 +1188,11 @@ const run_bash = (mac: BashMachine): void => {
 		const frame = mac.stack[mac.sp - 1]!;
 		if (!run_bash_window(mac, frame)) continue; // a child was pushed — run it first
 		mac.sp -= 1;
+		// let go of the text for when the frame is pooled: a heredoc delimiter is a slice of it,
+		// which a long one keeps alive. Here and not over the pool after a call, since the pool
+		// keeps the deepest input's frames and every later call would walk them.
+		frame.hd_delim = '';
+		if (frame.pending.length > 0) frame.pending.length = 0; // queued at the end of the text
 		const ret = frame.ret;
 		if (ret === R_ROOT) continue;
 		const parent = mac.stack[mac.sp - 1]!;
@@ -1121,13 +1228,8 @@ const lex_bash = (l: Lexer): void => {
 	mac_push_window(mac, l.pos, l.end, R_ROOT, 0, 0, 0);
 	run_bash(mac);
 	l.pos = l.end;
-	// let go of the lexer and its text before pooling: a heredoc delimiter is a
-	// slice of the text, which a long one keeps alive
+	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
-	for (const frame of mac.stack) {
-		frame.hd_delim = '';
-		frame.pending.length = 0; // a heredoc still queued at the end of the text
-	}
 	bash_machines.push(mac);
 };
 

@@ -392,6 +392,39 @@ describe('svelte_preprocess_fuz_code with CodeDiff', () => {
 			);
 		});
 
+		test('the cache distinguishes Infinity from -Infinity', async () => {
+			const preprocessor = svelte_preprocess_fuz_code();
+			for (const context_lines of [Infinity, -Infinity]) {
+				const usage = `<CodeDiff {a} {b} lang="ts" context_lines={${context_lines}} />`;
+				const { code } = await preprocess(IMPORT + usage, [preprocessor], {
+					filename: 'Test.svelte'
+				});
+				assert.strictEqual(
+					raw_html_of(code),
+					render_diff_unified_html(A, B, { lang: 'ts', context_lines }),
+					usage
+				);
+			}
+		});
+
+		test('the cache distinguishes the infinities of max_cost', async () => {
+			const preprocessor = svelte_preprocess_fuz_code({ on_error: 'throw' });
+			const run_cost = (max_cost: number) =>
+				preprocess(
+					`${IMPORT}<CodeDiff {a} {b} lang="ts" max_cost={${max_cost}} />`,
+					[preprocessor],
+					{ filename: 'Test.svelte' }
+				);
+			await run_cost(Infinity);
+			let error: unknown;
+			try {
+				await run_cost(-Infinity);
+			} catch (e) {
+				error = e;
+			}
+			assert.instanceOf(error, Error);
+		});
+
 		test('cache: false still transforms', async () => {
 			const result = await run(`${IMPORT}<CodeDiff {a} {b} lang="ts" />`, { cache: false });
 			assert.strictEqual(raw_html_of(result), render_diff_unified_html(A, B, { lang: 'ts' }));

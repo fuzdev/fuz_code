@@ -288,9 +288,9 @@ those. `CodeDiff` with `'expand'` renders each segment in a keyed
 stay children of the one grid), wires the buttons with one delegated
 click listener on its root, and moves focus to the replacing control
 (or, when the region is all revealed, the next count row's, else the
-previous one's, else the root with `tabindex="-1"`, as when a `children`
-snippet re-rendered those rows). The server render includes the
-buttons, inert until hydration, so the hydrated markup is the server's.
+previous one's, else the root with `tabindex="-1"`). The server render
+includes the buttons, inert until hydration, so the hydrated markup is the
+server's.
 
 Within a change (a run of removes and the adds after it), lines pair by
 similarity: among the ways to pair removed with added lines without

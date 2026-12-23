@@ -78,6 +78,19 @@ describe('lexer_rust', () => {
 		assert.deepEqual(tokens_of("'😀'"), [['char', "'😀'"]]);
 	});
 
+	test('a unicode escape holds up to six digits and any number of `_`s after the first', () => {
+		for (const text of ["'\\u{10FFFF}'", "'\\u{0___0___4___1}'", "'\\u{1_0_F_F_F_F______}'"]) {
+			assert.deepEqual(tokens_of(text), [['char', text]]);
+		}
+		for (const text of ["'\\u{1234567}'", "'\\u{_41}'", "'\\u{}'"]) {
+			assert.notInclude(
+				tokens_of(text).map(([type]) => type),
+				'char',
+				text
+			);
+		}
+	});
+
 	test('a stray quote stays plain text', () => {
 		assert.deepEqual(tokens_of("' + 1"), [
 			['operator', '+'],

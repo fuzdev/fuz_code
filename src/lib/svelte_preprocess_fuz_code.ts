@@ -228,9 +228,10 @@ const try_render_diff = (
 	render_options: RenderDiffOptions,
 	options: FindUsagesOptions
 ): string | null => {
-	// `a`'s length delimits it from `b`; the styler is one per preprocessor
-	const { syntax_styler: _, ...keyed } = render_options;
-	const cache_key = `${split}:${JSON.stringify(keyed)}:${a.length}:${a}${b}`;
+	// `a`'s length delimits it from `b`; the styler is one per preprocessor. The numbers
+	// stay out of the JSON, which writes `Infinity` and `-Infinity` both as `null`
+	const { syntax_styler: _, context_lines, max_cost, ...keyed } = render_options;
+	const cache_key = `${split}:${context_lines}:${max_cost}:${JSON.stringify(keyed)}:${a.length}:${a}${b}`;
 	let html = options.diff_cache?.get(cache_key);
 	if (html == null) {
 		try {

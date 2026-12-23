@@ -158,6 +158,35 @@ describe('lexer_bash variables and expansions', () => {
 		assert.deepEqual(picked('echo a\\  #b done', ['comment', 'keyword']), [['comment', '#b done']]);
 	});
 
+	test('a line continuation inside a word does not split it', () => {
+		const types = ['keyword', 'builtin', 'boolean', 'function', 'file_descriptor', 'comment'];
+		for (const br of ['\\\n', '\\\r\n']) {
+			for (const prefix of ['$1', 'a', 'a-', 'a\\ ', '"a"', '$(x)', `a${br}`]) {
+				for (const word of ['done', 'foo()', '0>f', '#b done']) {
+					const text = prefix + br + word;
+					assert.deepEqual(
+						picked(text, types).filter(([, s]) => s !== 'done' || word !== '#b done'),
+						[],
+						text
+					);
+				}
+			}
+			// after a blank, an operator, or an opener, the next line starts a word
+			for (const prefix of ['a ', `a ${br}`, 'a;', 'a|', '$(', '`', '\\\\`', '`a \\`', '']) {
+				assert.deepEqual(
+					picked(`${prefix}${br}done`, types),
+					[['keyword', 'done']],
+					`${prefix}${br}done`
+				);
+				assert.deepEqual(
+					picked(`${prefix}${br}#b done`, types),
+					[['comment', '#b done']],
+					`${prefix}${br}#b done`
+				);
+			}
+		}
+	});
+
 	test('double-quoted strings expand, single-quoted do not', () => {
 		assert.deepEqual(picked('"$a" \'$a\'', ['string', 'variable']), [
 			['string', '"$a"'],
@@ -355,7 +384,12 @@ describe('lexer_bash heredocs', () => {
 			["<<$'EOF'", 'EOF', false],
 			['<<"a\\"b c"', 'a"b c', false],
 			["<<$'a\\'b c'", "a'b c", false],
-			["<<$'a\\\\b'", 'a\\b', false]
+			["<<$'a\\\\b'", 'a\\b', false],
+			// `$$` is a pair, so the `$` before the quote belongs to it
+			['<<$$', '$$', true],
+			["<<$$'q'", '$$q', false],
+			['<<$$"q"', '$$q', false],
+			["<<$$$'q'", '$$q', false]
 		] as const) {
 			const text = `cat ${opener}\n$v\n${closer}\necho hi\n`;
 			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
@@ -403,7 +437,11 @@ describe('lexer_bash heredocs', () => {
 			'cat <<`a b`\nhi\n`a b`\necho z\n',
 			'cat <<${x y}\nhi\necho z\n',
 			'cat <<\necho\n',
-			"cat <<''\necho\n"
+			// an opening quote with nothing after it, which bash reads on past the line
+			"cat <<'\nx\n\n'\necho z\n",
+			'cat <<"\nx\n\n"\necho z\n',
+			"cat <<$'\nx\n\n'\necho z\n",
+			"cat <<'''\nx\n\n'\necho z\n"
 		]) {
 			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
 			assert.deepEqual(
@@ -414,6 +452,49 @@ describe('lexer_bash heredocs', () => {
 				],
 				text
 			);
+		}
+	});
+
+	test('a backslash is literal in the plain quote after a `$$`', () => {
+		assert.deepEqual(picked("cat <<$$'a\\' done\nx\n$$a\\\nif", ['heredoc_delimiter', 'keyword']), [
+			['heredoc_delimiter', "<<$$'a\\'"],
+			['keyword', 'done'],
+			['heredoc_delimiter', '$$a\\'],
+			['keyword', 'if']
+		]);
+	});
+
+	test('an empty quoted delimiter closes at the first empty line', () => {
+		for (const [text, heredoc] of [
+			["cat <<''\nif $x\n\ndone", "<<''\nif $x\n"],
+			['cat <<""\nif\n\ndone', '<<""\nif\n'],
+			["cat <<''\r\nif\r\n\r\ndone", "<<''\r\nif\r\n"],
+			["cat <<-''\nif\n\t\ndone", "<<-''\nif\n\t"],
+			["cat <<''\n\ndone", "<<''\n"],
+			// a blank is not empty, and without an empty line the body runs to the end
+			["cat <<''\nif\n \n\ndone", "<<''\nif\n \n"],
+			["cat <<''\nif\nfi", "<<''\nif\nfi"]
+		] as const) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), [], text);
+			assert.deepEqual(
+				picked(text, ['heredoc', 'variable', 'keyword']),
+				[
+					['heredoc', heredoc],
+					...(text.endsWith('done') ? [['keyword', 'done'] as [string, string]] : [])
+				],
+				text
+			);
+		}
+		// queued, with an empty body or not
+		for (const body of ['', 'if\n']) {
+			const text = `cat <<'' <<B\n${body}\nfi\nB\ndone`;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), [], text);
+			assert.deepEqual(picked(text, ['heredoc_delimiter', 'keyword']), [
+				['heredoc_delimiter', "<<''"],
+				['heredoc_delimiter', '<<B'],
+				['heredoc_delimiter', 'B'],
+				['keyword', 'done']
+			]);
 		}
 	});
 
@@ -435,7 +516,7 @@ describe('lexer_bash heredocs', () => {
 	test('a line ending in an odd run of backslashes joins the next, which then does not close', () => {
 		for (const [text, heredoc] of [
 			['cat <<EOF\nfoo\\\nEOF\nEOF\ndone', '<<EOF\nfoo\\\nEOF\nEOF'],
-			['cat <<EOF\r\nfoo\\\r\nEOF\r\nEOF\r\ndone', 'foo\\\r\nEOF\r\nEOF'],
+			['cat <<EOF\r\nfoo\\\r\nEOF\r\nEOF\r\ndone', '<<EOF\r\nfoo\\\r\nEOF\r\nEOF'],
 			['cat <<EOF\n$x\\\nEOF\nEOF\ndone', '<<EOF\n$x\\\nEOF\nEOF'],
 			['cat <<EOF\n$(x)\\\nEOF\nEOF\ndone', '<<EOF\n$(x)\\\nEOF\nEOF'],
 			['cat <<EOF\n\\\\\\\nEOF\nEOF\ndone', '<<EOF\n\\\\\\\nEOF\nEOF'],
@@ -514,6 +595,8 @@ describe('lexer_bash heredocs', () => {
 			tokens.some((t) => t.type === 'heredoc_delimiter' && text.slice(t.start, t.end) === 'EOF')
 		);
 		assert.ok(tokens.some((t) => t.type === 'variable'));
+		// one container from the opener, as with LF
+		assert.deepEqual(picked(text, ['heredoc']), [['heredoc', '<<EOF\r\nbody ${x}\r\nEOF']]);
 	});
 });
 
@@ -549,6 +632,62 @@ describe('lexer_bash comments', () => {
 			['variable', '$#'],
 			['comment', '# trailing']
 		]);
+	});
+
+	test('a `#` straight after a metachar starts a comment', () => {
+		for (const [text, comment] of [
+			['echo a;#done', '#done'],
+			['echo a|#done\ncat', '#done'],
+			['echo a&#done', '#done'],
+			['(#done\na)', '#done'],
+			['(a)#done', '#done'],
+			['a >#done', '#done'],
+			['a <#done', '#done'],
+			['((1))#done', '#done'],
+			['`#done`', '#done'],
+			['\\\\`#done`', '#done'],
+			['$(echo x;#)\n)', '#)'],
+			['[[ $a =~ [[:space:]] ]];#done', '#done'],
+			['[[ $(a;#done\n) ]]', '#done'],
+			['$([[ a)$(a;#done\n)', '#done'],
+			['a [[:alpha:]]*;#done', '#done'],
+			['a-[[ b;#done', '#done'],
+			// past an extglob pattern, or no pattern at all
+			['@(a|b);#done', '#done'],
+			['a\\@(#done\n)', '#done'],
+			['`@(a`; `a;#done`', '#done'],
+			['[[ $a =~ [+(] ]];#done', '#done']
+		] as const) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), [], text);
+			assert.deepEqual(picked(text, ['comment', 'keyword']), [['comment', comment]], text);
+		}
+		assert.deepEqual(picked('$(echo x;#)\n)', ['command_substitution']), [
+			['command_substitution', '$(echo x;#)\n)']
+		]);
+		// not an escaped one, the end of an expansion, or arithmetic
+		for (const text of [
+			'a\\;#b',
+			'a\\`#b',
+			'$(x)#b',
+			'`x`#b',
+			'$((1))#b',
+			'$((#b))',
+			'$((16#ff))',
+			// a regex or a pattern in `[[ … ]]`
+			'[[ $a =~ ^([a-z]+)#([0-9]+)$ ]]',
+			'[[ $a =~ ^[[:space:]]*(#|$) ]]',
+			'[[ $a =~ ^(//|#) ]]',
+			'[[ $a =~ [\\ ]](#|$) ]]',
+			'[[ $a == @(#*|x) ]]',
+			'[[ $(b) =~ (#) ]]',
+			// an extglob pattern
+			'rm !(#*|*.c)',
+			'ls @(a|#b)',
+			'ls @(a|(b)|#c)',
+			'@(x)#b'
+		]) {
+			assert.deepEqual(picked(text, ['comment']), [], text);
+		}
 	});
 
 	test('shebang at file start', () => {
