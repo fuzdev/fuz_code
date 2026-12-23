@@ -135,7 +135,7 @@ class DiffSideState implements DiffSide {
 		const effective_lang = lang !== null && syntax_styler.has_lang(lang) ? lang : 'plaintext';
 		this.text = prefix + text;
 		this.lang = lang;
-		// `lex` writes into a buffer the next lex reuses, so the side keeps a copy
+		// the next lex can overwrite this one's events, so the side keeps a copy
 		this.lexed = copy_lexed_syntax(syntax_styler.lex(this.text, effective_lang));
 		this.#index = create_syntax_line_index(this.lexed);
 		let hidden = 0;

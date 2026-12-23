@@ -23,8 +23,9 @@ import {
  * Values (declaration right-hand sides and at-rule preludes) are tokenized
  * sparsely: strings, `url()`, functions, `!important`, `property`-before-colon,
  * numbers with their unit (`20rem`, `-.5em`, `50%`), and `#hex` colors. Bare
- * identifiers (`auto`, `white`, `contents`) stay plain text: telling CSS keywords
- * from custom names would take a word list that drifts as CSS grows.
+ * identifiers (`auto`, `white`, `contents`) stay plain text, except `and`, `not`,
+ * `only`, and `or` in an at-rule prelude: telling CSS keywords from custom names
+ * would take a word list that drifts as CSS grows.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
  * comments extend to end of window.
@@ -90,7 +91,7 @@ for (const c of `"'/()[]{;}`) TERMINATOR_SCAN[c.charCodeAt(0)] = 1;
 /**
  * From `i`, finds the first top-level `{`, `;`, or `}`, skipping strings,
  * comments, and balanced `()`/`[]`. Returns its index, or `end` when none is
- * found. This is the selector-vs-declaration discriminator.
+ * found.
  */
 const scan_to_terminator = (text: string, i: number, end: number): number => {
 	let paren = 0;
@@ -129,8 +130,8 @@ const scan_to_terminator = (text: string, i: number, end: number): number => {
 
 /**
  * Returns the exclusive end of the number starting at `i` — an optional sign,
- * digits with an optional fraction and exponent, then a unit (`px`, `%`) — or
- * `-1` when no number starts there. A unit is any identifier run.
+ * then digits, a fraction (`.5`), or both, then an optional exponent and unit
+ * (`px`, `%`) — or `-1` when no number starts there. A unit is `%` or any identifier run.
  */
 const scan_css_number = (text: string, i: number, to: number): number => {
 	let j = i;

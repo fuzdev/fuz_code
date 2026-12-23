@@ -63,8 +63,7 @@ const lex_json = (l: Lexer): void => {
 			continue;
 		}
 		if (c === 34) {
-			// `"` — string; a key when followed by `:` (unterminated stops at the
-			// line boundary — see `skip_quoted`)
+			// `"` — string or key
 			const str_end = skip_quoted(text, i, end, 34);
 			let j = str_end;
 			while (j < end && is_space(text.charCodeAt(j))) j++;

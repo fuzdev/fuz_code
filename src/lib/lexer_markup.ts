@@ -24,7 +24,8 @@ import {
  * The structure of the containers:
  *
  * - A tag is a `tag` container holding a second `tag` for its `<name` opener,
- *   where the name itself stays plain text, then its attributes and its closer.
+ *   then its attributes and its closer. The name stays plain text but for a `ns:`
+ *   prefix, which is a `namespace`.
  * - An `attr_value` spans the `=` and the quotes.
  * - A `special_attr` wraps a whole `style=` or `on*=` attribute.
  * - A `script` or `style` container is an element's content, without its tags.
@@ -264,9 +265,8 @@ const lex_markup_expression_value = (
  * Emits an html or xml attribute value container `[eq, value_end)` —
  * `attr_equals`, the quotes, and the content: entities for plain values, or
  * (for `style=`/`on*=` special attrs) a `value` container embedding
- * `embed_lang`. The `value` container appears only when the content
- * is non-empty and starts immediately after the opening quote with a non-space
- * char.
+ * `embed_lang`. The `value` container appears only when the content is non-empty
+ * and doesn't start with whitespace.
  */
 const lex_markup_attr_value = (
 	l: Lexer,
@@ -301,11 +301,8 @@ const lex_markup_attr_value = (
 const lex_markup_attr_name = (l: Lexer, from: number, to: number, mode: MarkupLexMode): void => {
 	const { text } = l;
 	const ns_end = scan_namespace_end(text, from, to);
-	// directive-modifier pipes come *after* any `ns:` prefix — a `|` inside the
-	// namespace span (malformed input like `a|b:c`) is part of the namespace,
-	// not a modifier separator, so start the pipe scan at `ns_end` to keep the
-	// emitted leaves monotonic (a pipe leaf before `ns_end` would overlap the
-	// namespace leaf and produce an invalid event stream)
+	// pipes start after any `ns:` prefix: a `|` inside it (`a|b:c`) is the namespace's,
+	// and a leaf for it would overlap the namespace leaf
 	let pipe = -1;
 	if (mode.lex_expression !== null) {
 		for (let k = ns_end === -1 ? from : ns_end; k < to; k++) {
@@ -599,10 +596,11 @@ const lex_markup_rawtext = (
 };
 
 /**
- * Lexes one `<…` construct at `i` — a tag, with its content for a rawtext
- * element, a comment, doctype, CDATA section, or processing instruction —
- * returning the next scan position. That is `i + 1`, with nothing emitted, when
- * the `<` starts none of them. Any other `<!…>` lexes as a tag.
+ * Lexes one `<…` construct at `i`, returning the next scan position. A construct is
+ * a comment, doctype, CDATA section, processing instruction, or tag. The opening tag
+ * of an element that `mode` treats as rawtext or RCDATA takes the content with it.
+ * The position is `i + 1`, with nothing emitted, when the `<` starts none of them.
+ * Any other `<!…>` lexes as a tag.
  */
 export const lex_markup_construct = (
 	l: Lexer,
@@ -711,8 +709,8 @@ type MarkupSnippetRegion = 'script' | 'style' | null;
 /** What a markup `snippet_prefix` carries from one snippet to the next. */
 interface MarkupSnippetState {
 	/**
-	 * The region open after the previous snippets, from the script and style
-	 * tags they showed — never from a guess.
+	 * The region open after the previous snippets, from the tags
+	 * `find_region_tag` found in them — never from a guess.
 	 */
 	region: MarkupSnippetRegion;
 	/**
@@ -737,8 +735,8 @@ export interface MarkupSnippetOptions {
 }
 
 /**
- * Returns `[index, closing, region]` of the first `<script` or `<style`
- * tag, opening or closing, in `line` at or after `from`, else `null`.
+ * Returns `[index, closing, region]` of the first script or style tag,
+ * opening or closing, in `line` at or after `from`, else `null`.
  */
 const find_region_tag = (
 	line: string,
@@ -748,6 +746,7 @@ const find_region_tag = (
 		const closing = line.charCodeAt(i + 1) === 47; // /
 		const name = closing ? i + 2 : i + 1;
 		for (const region of ['script', 'style'] as const) {
+			// TODO a longer name such as `<style-guide>` counts too, where `rawtext_name_at` refuses it
 			if (matches_ci(line, name, region) && !is_ascii_word(line.charCodeAt(name + region.length))) {
 				return [i, closing, region];
 			}
@@ -892,13 +891,20 @@ const markup_continuation = (lines: ReadonlyArray<string>, region: MarkupSnippet
 };
 
 /**
- * Creates a markup language's `snippet_prefix`. The snippet's first script
- * or style tag decides the region it starts in (a closing tag means the
- * region was open); else the region the previous snippets' tags left open;
- * else a line starting like markup means none; else CSS-like lines (or,
- * with `order_cue`, a place past the template and no script-like line)
- * mean a style, and a script otherwise. Only what a snippet showed carries
- * to the next, never a guess.
+ * Creates a markup language's `snippet_prefix`. The first of these that applies
+ * decides the region a snippet starts in:
+ *
+ * - its first script or style tag: inside that region for a closing tag, in
+ *   neither for an opening one
+ * - the region the previous snippets' tags left open
+ * - a line starting like markup: neither
+ * - CSS-like lines or, with `order_cue`, a place past the template and no
+ *   script-like line: a style
+ * - otherwise a script
+ *
+ * The prefix is that region's opening tag, if any, then an opener for a block
+ * comment or a start tag that the snippet seems to start inside
+ * (`markup_continuation`).
  */
 export const create_markup_snippet_prefix =
 	(options: MarkupSnippetOptions) =>

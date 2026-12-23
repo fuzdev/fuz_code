@@ -16,8 +16,8 @@ import {
 /**
  * Bash/shell lexer.
  *
- * Scope: the bash family. POSIX sh is lexed as bash. Shells with their own
- * syntax (fish, PowerShell) are out of scope.
+ * Scope: the bash family. Shells with their own syntax (fish, PowerShell) are
+ * out of scope.
  *
  * Substitution interiors (`$(…)`, `$((…))`, and backticks) lex as ordinary bash, with no token
  * types of their own for arithmetic. After `((` or `$((`, a `<<` outside a nested substitution is
@@ -28,14 +28,15 @@ import {
  * heredoc aren't recognized.
  *
  * Keywords, builtins, and booleans are recognized by the word alone, not by its
- * position: `done` in `echo done` is a keyword. Word characters right after an expansion or a
- * string continue its word, so the `done` of `$1done` isn't one.
+ * position: `done` in `echo done` is a keyword. A word is a run of `\w` chars, so the `test` of
+ * `run-test` is a builtin. Word characters right after an expansion or a string continue its
+ * word, so the `done` of `$1done` isn't one.
  *
  * Nesting runs on an explicit frame stack (`BashFrame`), so arbitrarily deep
  * input tokenizes fully without touching the JS call stack.
  *
  * `$(…)`/`$((…))` interiors discover their own closing delimiter during real
- * tokenization (nothing is prescanned), so a `)` that is escaped or inside a
+ * tokenization (nothing is prescanned), so a `)` that lexes as escaped or as part of a
  * comment, string, or heredoc body never ends a substitution early. The unmatched
  * one of a `case` pattern does (`$(case $x in a) …`). A malformed interior that
  * consumes the closing `)` (say an unterminated string) extends the substitution
@@ -237,11 +238,10 @@ const R_BACKTICK = 3; // backtick interior → emit the closing backtick, close,
 
 /**
  * One suspended window scan on the explicit stack. A substitution pushes a frame
- * for its interior rather than recursing on the JS call stack. String and
- * heredoc bodies don't take one: they scan inline, and when a substitution
- * interrupts one, the frame records it as a submode (`sub`), which the resume
- * finishes before the main scan. `ret`/`ret_a` describe how the frame finalizes
- * into the one beneath it when it completes.
+ * for its interior. String and heredoc bodies don't take one: they scan inline,
+ * and when a substitution interrupts one, the frame records it as a submode
+ * (`sub`), which the resume finishes before the main scan. `ret`/`ret_a` describe
+ * how the frame finalizes into the one beneath it when it completes.
  */
 interface BashFrame {
 	/** Scan cursor. */
@@ -267,9 +267,10 @@ interface BashFrame {
 	/** A `function` keyword awaits its name. */
 	prev_function_kw: boolean;
 	/**
-	 * End of the last expansion, string, or escaped char but a newline or a backtick, or -1.
-	 * Word characters that start there continue its word, so they are no keyword, builtin,
-	 * boolean, function name, or file descriptor. A `#` there starts no comment.
+	 * Where the last expansion, string, or escaped char ended, or -1. An escaped newline or
+	 * backtick doesn't count. Word characters that start there continue its word, so they are
+	 * no keyword, builtin, boolean, function name, or file descriptor. A `#` there starts no
+	 * comment.
 	 */
 	joined: number;
 	/** Heredocs redirected on the current line, bodies pending. Pooled with the frame. */
@@ -286,9 +287,9 @@ interface BashFrame {
 	term: number;
 	/**
 	 * Open-delimiter depth for `term` windows. Nested substitutions push their
-	 * own frames, so this only counts the frame's own unclosed `(`s (plus the
-	 * enclosing parens for `$((…))`, which starts at 2); the `term` char that
-	 * would bring it to 0 terminates the window (recorded in `ret_a`).
+	 * own frames, so this counts only the frame's own unclosed `(`s and the
+	 * enclosing ones: it starts at 1 for `$(…)` and 2 for `$((…))`. The `term` char
+	 * that would bring it to 0 terminates the window (recorded in `ret_a`).
 	 */
 	depth: number;
 	/**
@@ -334,9 +335,7 @@ const create_bash_frame = (): BashFrame => ({
 
 /**
  * Pushes a window frame scanning `[from, to)`, reusing the pooled slot at the
- * stack top. `ret`/`ret_a` are applied when it completes. A nonzero `term`
- * makes the window self-discovering: it terminates at the `term` char that
- * brings `depth` to 0, writing the discovered position to `ret_a`.
+ * stack top. The other parameters are the `BashFrame` fields of the same names.
  */
 const mac_push_window = (
 	mac: BashMachine,
@@ -459,8 +458,7 @@ interface PendingHeredoc {
  * the closing-delimiter line in the same forward pass. A prescan for it would
  * make nested heredocs quadratic. `j` may be mid-line, on a resume past a
  * substitution. In an unquoted body a line ending in an unescaped backslash joins the
- * next, which then closes only when nothing but such backslashes, and tabs for `<<-`,
- * came before it.
+ * next, so `EOF` after `foo\` doesn't close the body, while `EOF` after a lone `\` does.
  *
  * - On the close line, records `frame.hd_delim_start`/`hd_delim_end`/`hd_resume`
  *   and returns the body end (the close line's start).
@@ -554,8 +552,6 @@ const drain_pending = (mac: BashMachine, frame: BashFrame): boolean => {
 		frame.hd_dash = hd.dash;
 		const r = scan_heredoc_body(l, frame, body_start);
 		if (r < 0) {
-			// the body hit a substitution — suspend mid-body; the submode resume
-			// finishes it (and this drain) afterward
 			frame.sub = S_HEREDOC;
 			mac_push_dollar_paren(mac, ~r, to);
 			return false;
@@ -636,12 +632,10 @@ const run_bash_sub = (mac: BashMachine, frame: BashFrame): boolean => {
 };
 
 /**
- * Runs (or resumes) a window frame — the core per-token scan. The bodies of the
- * heredocs that `lex_bash_heredoc_start` queues are consumed in order at the
- * next newline. Returns `true` when the window completes — fully consumed, or
- * terminated at its self-discovered `frame.term` delimiter (position recorded in
- * `frame.ret_a`) — or `false` after pushing a substitution-interior frame, which
- * the driver runs before resuming this frame.
+ * Runs (or resumes) a window frame — the core per-token scan. Returns `true` when
+ * the window completes, at its end or at its `term` delimiter, or `false` after
+ * pushing a substitution-interior frame, which the driver runs before resuming
+ * this frame.
  */
 const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 	const l = mac.l;
@@ -699,6 +693,8 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				i = le;
 				continue;
 			}
+			// TODO bash also starts a comment right after a metachar such as `;`, `|`, or `(`:
+			// the `)` of `$(echo x;#)` is in one, and here it ends the substitution
 			if (i !== joined && (i === 0 || is_space(text.charCodeAt(i - 1)))) {
 				const le = scan_to_line_end(text, i, to);
 				l.leaf(T_COMMENT, i, le);
@@ -896,10 +892,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		// punctuation
 		if (c === 123 || c === 125 || c === 91 || c === 93 || c === 40 || c === 41 || c === 44) {
-			// self-discovery: a `)` at depth 0 ends the window (the driver's
-			// finalize emits it); nested parens keep the depth counter honest —
-			// parens inside strings/comments/heredoc bodies/child frames never
-			// reach here
+			// a `)` that brings `depth` to 0 ends the window, and the driver's finalize emits it
 			if (c === term && --frame.depth === 0) {
 				frame.ret_a = i;
 				return true;
@@ -1011,9 +1004,9 @@ const unquote_heredoc_delim = (text: string, from: number, to: number): string =
 
 /**
  * Handles a `<<`/`<<-` heredoc redirect at `i`. Emits the opening delimiter and
- * either consumes the heredoc inline (when it is the sole redirect at the end
- * of the line) or queues it on `frame.pending` for draining at the next
- * newline. Returns the new position, -1 when no delimiter it reads follows (the caller
+ * either consumes the heredoc inline (when only blanks follow it on the line and
+ * no other heredoc is queued) or queues it on `frame.pending` for draining at the
+ * next newline. Returns the new position, -1 when no delimiter it reads follows (the caller
  * emits `<<` as an operator), or -2 when the inline body hit a substitution
  * and the window suspended mid-body (the caller returns `false`).
  */
@@ -1066,8 +1059,6 @@ const lex_bash_heredoc_start = (
 	frame.hd_dash = dash;
 	const r = scan_heredoc_body(l, frame, body_start);
 	if (r < 0) {
-		// the body hit a substitution — suspend mid-body; the submode resume
-		// finishes it
 		frame.sub = S_HEREDOC;
 		mac_push_dollar_paren(mac, ~r, to);
 		return -2;
@@ -1103,8 +1094,7 @@ const run_bash = (mac: BashMachine): void => {
 			if (close === -1) {
 				parent.i = frame.to; // unterminated
 			} else {
-				// the second `)` of a well-formed `))` — the interior emitted the
-				// first as punctuation, so emit-time coalescing reforms one leaf
+				// the second `)` of a well-formed `))`
 				l.leaf(T_PUNCTUATION, close, close + 1);
 				parent.i = close + 1;
 			}

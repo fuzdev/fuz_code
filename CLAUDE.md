@@ -140,7 +140,7 @@ Lexers:
 - `lexer_css.ts` - CSS, including native nesting
 - `lexer_bash.ts` - bash-family shells (POSIX sh is a subset for styling; no
   fish etc.)
-- `lexer_markup.ts` - HTML (rawtext script/style/textarea/title,
+- `lexer_markup.ts` - HTML (rawtext script/style, RCDATA textarea/title,
   `style=`/`on*=` embedding) and XML (plain tag scanning), one scanner
   parameterized by `MarkupLexMode`
 - `lexer_svelte.ts` - the markup scanner in svelte mode (script→ts, no special
@@ -165,7 +165,8 @@ at a closing brace the host hasn't located (a svelte `{…}`) goes through
 `Lexer.embed_to_brace` instead: the guest's optional `SyntaxLang.lex_to_brace`
 finds the brace as it tokenizes, so the host doesn't scan for it first. Its
 optional stop word ends the region at a top-level word too, which is how
-`{#each … as …}` and `{#await … then …}` split.
+`{#await … then …}` splits, and `{#each … as …}` unless a later `as` is the one
+that splits.
 
 ### Diff viewer
 
@@ -336,8 +337,8 @@ one row, so there is no column to scroll as a unit.
 **Lexer substrate (`lexer.ts`):**
 
 - `lex_syntax(text, lang, langs?, types?)` / `render_syntax_html(lexed)` - the
-  two halves `SyntaxStyler` composes. Lexing writes into one reused module
-  buffer; `copy_lexed_syntax(lexed)` keeps a result past the next lex (as
+  two halves `SyntaxStyler` composes. The next lex can overwrite a
+  result's events; `copy_lexed_syntax(lexed)` keeps one past it (as
   `RangeHighlighting` and `DiffSide` do)
 - `render_syntax_html_lines(lexed, options?)` - one balanced fragment per
   line, optional `marks`; `create_syntax_line_index(lexed)` +

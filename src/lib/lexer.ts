@@ -197,9 +197,9 @@ export interface SyntaxLang {
 	 * the output. Consecutive snippets of one text call it in order, each
 	 * given the `state` the previous call returned (`null` for the first), so
 	 * a boundary one snippet shows carries to the next. Optional: without it
-	 * a snippet lexes as a whole document. A guess, not a parse — a wrong
-	 * prefix mis-highlights lines a plain lex would have right, so it should
-	 * guess only where the snippet's lines say enough.
+	 * a snippet lexes as a whole document. A wrong prefix mis-highlights lines
+	 * a plain lex would have right, so it should guess only where the snippet's
+	 * lines say enough.
 	 */
 	snippet_prefix?: (lines: ReadonlyArray<string>, state: unknown) => SyntaxSnippetPrefix;
 }
@@ -259,7 +259,7 @@ export class Lexer {
 	events: Int32Array;
 	events_len = 0;
 
-	/** Index of the previous event iff it was a leaf, else `-1`, for adjacency coalescing. */
+	/** Index of the leaf the next one may extend, or `-1`, as after an `open`, `close`, or embed. */
 	#last_leaf = -1;
 
 	#embed_depth = 0;
@@ -286,8 +286,9 @@ export class Lexer {
 	}
 
 	/**
-	 * The cold path of the emitters' capacity checks. They call it once per event, so
-	 * it makes room for the longest record, a leaf's 3 ints, however short the buffer.
+	 * The cold path of the emitters' capacity checks. An event grows the buffer at most
+	 * once, so this makes room for the longest record, a leaf's 3 ints, however short
+	 * the buffer.
 	 */
 	#grow(): void {
 		const next = new Int32Array(Math.max(this.events.length * 2, this.events_len + 3));
@@ -405,19 +406,19 @@ export class Lexer {
 const SCRATCH_RETAIN_MAX = 1 << 18;
 
 /**
- * The buffer every lex writes into, reused across calls because one made per call
- * is off-heap memory that only a later GC frees. Null while a lex runs, so a
- * re-entrant call (a custom lexer calling `lex_syntax`) gets a buffer of its own,
- * and after a lexer throws the next call makes a new one.
+ * The event buffer `lex_syntax` reuses when it has an int per char of the text,
+ * because one made per call is off-heap memory that only a later GC frees. A lex
+ * takes it for as long as it runs, so a re-entrant call (a custom lexer calling
+ * `lex_syntax`) never writes into the outer call's buffer.
  */
 let scratch_events: Int32Array | null = new Int32Array(256);
 
 /**
  * Lexes `text` with `lang`, returning the flat event stream.
  *
- * The result is valid until the next `lex_syntax` call, whatever its `lang`:
- * every call writes its events into one reused buffer. Use the result right
- * away, or keep a copy with `copy_lexed_syntax`.
+ * The result is valid until the next `lex_syntax` call, whatever its `lang`,
+ * which can overwrite its events. Use the result right away, or keep a copy
+ * with `copy_lexed_syntax`.
  *
  * @param langs - registry used to resolve embedded languages by id; without it
  *   embedded regions stay plain text
@@ -596,11 +597,9 @@ export const render_syntax_html_lines = (
 
 /**
  * Where each line of a lexed text starts, and the renderer's state there:
- * what `render_syntax_html_line_range` resumes from, so rendering a few
- * lines costs those lines and not the text before them. Built once per
- * lexed text by `create_syntax_line_index`; valid only with the same
- * `LexedSyntax`, so index a copy (`copy_lexed_syntax`) to keep both past the
- * next lex.
+ * what `render_syntax_html_line_range` resumes from. Built once per lexed
+ * text by `create_syntax_line_index`; valid only with the same `LexedSyntax`,
+ * so index a copy (`copy_lexed_syntax`) to keep both past the next lex.
  */
 export interface SyntaxLineIndex {
 	/**
@@ -720,8 +719,7 @@ export const render_syntax_html_line_range = (
  * The line renderer's one pass, from line start offset `start_pos` with
  * events before `start_event` already rendered and `stack` the containers
  * open there, until `max_lines` lines are done (`-1` for the rest of the
- * text). An event at `start_event` that is a leaf starting before
- * `start_pos` spans the line break, so the line opens inside it.
+ * text).
  *
  * @mutates stack - as containers open and close, so pass one of its own
  */
@@ -1078,9 +1076,9 @@ export const scan_to_line_end = (text: string, i: number, end: number): number =
 
 /**
  * Skips a js-style quoted span from the quote at `from`, returning the index
- * after the closing quote. Unterminated `'`/`"` strings stop at the newline;
- * templates span lines, and end at the first unescaped backtick, even
- * one inside a `${…}`.
+ * after the closing quote. An unterminated span ends at `end`, or at a newline
+ * before it for `'` and `"`. Templates span lines, and end at the first unescaped
+ * backtick, even one inside a `${…}`.
  */
 export const skip_quoted = (text: string, from: number, end: number, quote: number): number => {
 	let i = from + 1;
