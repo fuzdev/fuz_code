@@ -83,10 +83,6 @@ export interface PreprocessFuzCodeOptions {
  * The `split` of a `CodeDiff` can be any expression. When it isn't a literal,
  * both views are rendered and the expression picks one.
  *
- * In a ternary chain, a condition loses its parentheses, so
- * `(a ? b : c) ? 'x' : 'y'` compiles to something else. Give such a condition a
- * variable of its own.
- *
  * Names aren't scoped. In a block that binds the name of a top-level `const`, as
  * in `{#each codes as code}`, a usage compiles to the `const`'s value. Give the
  * two different names.
@@ -328,13 +324,14 @@ const transform_code_usage = (
 
 		// Build nested ternary expression for dangerous_raw_html
 		// chain: [{test_source: 'a', value: ...}, {test_source: 'b', value: ...}, {test_source: null, value: ...}]
-		// → a ? 'html_a' : b ? 'html_b' : 'html_c'
+		// → (a) ? 'html_a' : (b) ? 'html_b' : 'html_c'
+		// a test's source leaves out its own parentheses, so each gets a pair
 		let expr = '';
 		for (let i = 0; i < chain.length; i++) {
 			const branch = chain[i]!;
 			const html = styled[i]!.html;
 			if (branch.test_source !== null) {
-				expr += `${branch.test_source} ? '${escape_js_string(html)}' : `;
+				expr += `(${branch.test_source}) ? '${escape_js_string(html)}' : `;
 			} else {
 				expr += `'${escape_js_string(html)}'`;
 			}

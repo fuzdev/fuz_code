@@ -300,7 +300,20 @@ const lex_md_inline = (
 };
 
 /**
- * Lexes a fenced code block from the opening backticks at `ls` (col 0, ≥3),
+ * Whether the line `[ls, le)` opens a fence: three or more backticks at its
+ * start and none after them, so a line starting with a triple-backtick code span
+ * doesn't.
+ */
+const is_md_fence_open = (text: string, ls: number, le: number): boolean => {
+	let i = ls;
+	while (i < le && text.charCodeAt(i) === 96) i++;
+	if (i - ls < 3) return false;
+	while (i < le && text.charCodeAt(i) !== 96) i++;
+	return i === le;
+};
+
+/**
+ * Lexes a fenced code block from the opening backticks at `ls` (`is_md_fence_open`),
  * returning the position after the block. The close fence is a col-0 line of
  * ≥ the opening count of backticks and nothing else; an unterminated fence
  * extends to the window end. Known info words embed their language inside a
@@ -369,8 +382,8 @@ const lex_md_line = (
 	const { text } = l;
 	const c = text.charCodeAt(ls);
 
-	// fenced code block — col 0, 3+ backticks
-	if (c === 96 && text.charCodeAt(ls + 1) === 96 && text.charCodeAt(ls + 2) === 96) {
+	// fenced code block
+	if (c === 96 && is_md_fence_open(text, ls, le)) {
 		return lex_md_fence(l, ls, le, next, end);
 	}
 
@@ -455,7 +468,8 @@ const lex_md = (l: Lexer): void => {
 /**
  * Returns a fence line's marker run and info word, or `null` for a line
  * that isn't one: up to three spaces, three or more backticks or tildes,
- * then the info string's first word.
+ * then the info string's first word. After a backtick marker the info string
+ * can't hold a backtick.
  */
 const parse_snippet_fence = (line: string): { marker: string; info: string } | null => {
 	let i = 0;
@@ -465,10 +479,11 @@ const parse_snippet_fence = (line: string): { marker: string; info: string } | n
 	let j = i;
 	while (line.charCodeAt(j) === c) j++;
 	if (j - i < 3) return null;
+	if (c === 96 && line.includes('`', j)) return null;
 	let k = j;
 	while (is_space(line.charCodeAt(k))) k++;
 	let e = k;
-	while (e < line.length && line.charCodeAt(e) !== 96 && !is_space(line.charCodeAt(e))) e++;
+	while (e < line.length && !is_space(line.charCodeAt(e))) e++;
 	return { marker: line.slice(i, j), info: line.slice(k, e) };
 };
 

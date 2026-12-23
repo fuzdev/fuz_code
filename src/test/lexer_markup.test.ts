@@ -59,6 +59,19 @@ describe('lexer_markup tags', () => {
 		]);
 	});
 
+	test('an unquoted value holds `=`', () => {
+		assert.deepEqual(picked('<a href=/x?a=1&b=2 c==d>', ['attr_name', 'attr_value']), [
+			['attr_name', 'href'],
+			['attr_value', '=/x?a=1&b=2'],
+			['attr_name', 'c'],
+			['attr_value', '==d']
+		]);
+		assert.deepEqual(picked('<a onclick=a=1>', ['value', 'number']), [
+			['value', 'a=1'],
+			['number', '1']
+		]);
+	});
+
 	test('self-closing punctuation is one span', () => {
 		assert.deepEqual(tokens_of('<br />').slice(-1), [['punctuation', '/>']]);
 	});

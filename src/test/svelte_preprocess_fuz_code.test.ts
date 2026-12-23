@@ -203,7 +203,7 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			assert.include(result, 'dangerous_raw_html=');
-			assert.include(result, 'show ?');
+			assert.include(result, '(show) ?');
 			assert.include(result, 'token_keyword');
 		});
 
@@ -216,9 +216,11 @@ const y = 2;" lang="ts" />`;
 <Code content={show ? 'const x = 1;' : 'let y = 2;'} lang="ts" />`;
 			const result = await run(input);
 
-			// Extract both branches from: dangerous_raw_html={show ? '...' : '...'}
+			// Extract both branches from: dangerous_raw_html={(show) ? '...' : '...'}
 			const match =
-				/dangerous_raw_html=\{(\w+) \? '((?:[^'\\]|\\.)*)' : '((?:[^'\\]|\\.)*)'\}/.exec(result);
+				/dangerous_raw_html=\{\((\w+)\) \? '((?:[^'\\]|\\.)*)' : '((?:[^'\\]|\\.)*)'\}/.exec(
+					result
+				);
 			assert.ok(match);
 			assert.strictEqual(match[1], 'show');
 
@@ -239,7 +241,7 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			assert.include(result, 'dangerous_raw_html=');
-			assert.include(result, 'show ?');
+			assert.include(result, '(show) ?');
 		});
 
 		test('skips ternary with dynamic branch', async () => {
@@ -279,8 +281,8 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			assert.include(result, 'dangerous_raw_html=');
-			assert.include(result, 'a ?');
-			assert.include(result, 'b ?');
+			assert.include(result, '(a) ?');
+			assert.include(result, '(b) ?');
 			assert.include(result, 'token_keyword');
 		});
 
@@ -294,9 +296,9 @@ const y = 2;" lang="ts" />`;
 <Code content={a ? 'const x = 1;' : b ? 'let y = 2;' : 'var z = 3;'} lang="ts" />`;
 			const result = await run(input);
 
-			// Extract the nested ternary expression from: dangerous_raw_html={a ? '...' : b ? '...' : '...'}
+			// Extract the nested ternary expression from: dangerous_raw_html={(a) ? '...' : (b) ? '...' : '...'}
 			const match =
-				/dangerous_raw_html=\{(\w+) \? '((?:[^'\\]|\\.)*)' : (\w+) \? '((?:[^'\\]|\\.)*)' : '((?:[^'\\]|\\.)*)'\}/.exec(
+				/dangerous_raw_html=\{\((\w+)\) \? '((?:[^'\\]|\\.)*)' : \((\w+)\) \? '((?:[^'\\]|\\.)*)' : '((?:[^'\\]|\\.)*)'\}/.exec(
 					result
 				);
 			assert.ok(match);
@@ -339,6 +341,19 @@ const y = 2;" lang="ts" />`;
 			assert.isAbove(ast.fragment.nodes.length, 0);
 		});
 
+		test('a condition keeps its grouping', async () => {
+			const input = `<script lang="ts">
+	import Code from '@fuzdev/fuz_code/Code.svelte';
+	let {a, b, c, d} = $props();
+</script>
+
+<Code content={(a ? b : c) ? 'const x = 1;' : (a, d) ? 'let y = 2;' : 'var z = 3;'} lang="ts" />`;
+			const result = await run(input);
+
+			assert.include(result, "dangerous_raw_html={(a ? b : c) ? '");
+			assert.include(result, "' : (a, d) ? '");
+		});
+
 		test('transforms 4-branch nested ternary', async () => {
 			const input = `<script lang="ts">
 	import Code from '@fuzdev/fuz_code/Code.svelte';
@@ -351,9 +366,9 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			assert.include(result, 'dangerous_raw_html=');
-			assert.include(result, 'a ?');
-			assert.include(result, 'b ?');
-			assert.include(result, 'c ?');
+			assert.include(result, '(a) ?');
+			assert.include(result, '(b) ?');
+			assert.include(result, '(c) ?');
 			assert.include(result, 'token_keyword');
 
 			const ast = parse(result, { filename: 'Test.svelte', modern: true });
@@ -388,7 +403,7 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			assert.include(result, 'dangerous_raw_html=');
-			assert.include(result, 'show ?');
+			assert.include(result, '(show) ?');
 		});
 
 		test('transforms template literal with const interpolation', async () => {

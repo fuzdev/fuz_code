@@ -111,6 +111,16 @@ describe('lexer_md fences', () => {
 		]);
 	});
 
+	test('a line whose backticks close on it is not a fence', () => {
+		assert.deepEqual(picked('```js```\n\n# after', ['fenced_code', 'inline_code', 'heading']), [
+			['inline_code', '`js`'],
+			['heading', '# after']
+		]);
+		assert.deepEqual(picked('```ts a`b\n# after', ['fenced_code', 'heading']), [
+			['heading', '# after']
+		]);
+	});
+
 	test('an unterminated fence extends to the end', () => {
 		const text = '```ts\nlet x = 1;';
 		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);

@@ -79,7 +79,7 @@ export interface MarkupLexMode {
 	 * expressions live inside them).
 	 */
 	rcdata: boolean;
-	/** `style=`/`on*=` attribute embedding (html only). */
+	/** `style=`/`on*=` attribute embedding (html only). Ignored when `lex_expression` is set. */
 	special_attrs: boolean;
 	/**
 	 * JS-style line and block comments between attributes emit `comment` leaves
@@ -126,9 +126,9 @@ const is_tag_name_char = (c: number): boolean =>
 /** Ends an attribute name — whitespace, `>`, `/`, `=`. */
 const is_attr_name_end = (c: number): boolean => is_space(c) || c === 62 || c === 47 || c === 61;
 
-/** Ends an unquoted attribute value — whitespace, `>`, quotes, `=`. */
+/** Ends an unquoted attribute value — whitespace, `>`, quotes. */
 const is_unquoted_value_end = (c: number): boolean =>
-	is_space(c) || c === 62 || c === 34 || c === 39 || c === 61;
+	is_space(c) || c === 62 || c === 34 || c === 39;
 
 /**
  * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`.
@@ -205,37 +205,66 @@ const special_attr_lang = (text: string, from: number, to: number): string | nul
 };
 
 /**
- * Lexes plain attribute-value content — entities, plus `{…}` expressions in
- * svelte mode.
+ * Lexes the svelte-mode attribute value whose `=` is at `eq` and whose content
+ * starts at `from`, returning the position after it. `quote` is its opening
+ * quote's char, or 0 for an unquoted value. The value's end is found while
+ * lexing, since a quote or a space inside a `{…}` doesn't end it.
  */
-const lex_markup_value_content = (
+const lex_markup_expression_value = (
 	l: Lexer,
+	eq: number,
 	from: number,
-	to: number,
-	mode: MarkupLexMode,
+	end: number,
+	quote: number,
+	lex_expression: NonNullable<MarkupLexMode['lex_expression']>,
 	cache: MarkupProbeCache
-): void => {
-	const { lex_expression } = mode;
-	if (lex_expression === null) {
-		lex_markup_entities(l, from, to, cache);
-		return;
-	}
+): number => {
 	const { text } = l;
+	l.open(T_ATTR_VALUE, eq);
+	l.leaf(T_ATTR_EQUALS, eq, eq + 1);
+	if (quote !== 0) l.leaf(T_ATTR_QUOTE, from - 1, from);
 	let i = from;
-	while (i < to) {
-		cache.brace = advance_probe(text, cache.brace, i, '{');
-		const brace = cache.brace >= to ? to : cache.brace;
-		if (brace > i) lex_markup_entities(l, i, brace, cache);
-		if (brace >= to) break;
-		i = lex_expression(l, brace, to, false);
+	let run_start = i;
+	// a leading `/` is content even before a `>`, as in `<a href=/>`
+	if (quote === 0 && i < end && text.charCodeAt(i) === 47) i++;
+	while (true) {
+		let c = 0;
+		while (i < end) {
+			c = text.charCodeAt(i);
+			// svelte ends an unquoted value at `=` and `/>` too, where html doesn't
+			if (
+				c === 123 ||
+				(quote === 0
+					? is_unquoted_value_end(c) ||
+						c === 61 ||
+						(c === 47 && i + 1 < end && text.charCodeAt(i + 1) === 62)
+					: c === quote)
+			) {
+				break;
+			}
+			i++;
+		}
+		lex_markup_entities(l, run_start, i, cache);
+		if (i >= end) break;
+		if (c !== 123) {
+			if (quote !== 0) {
+				l.leaf(T_ATTR_QUOTE, i, i + 1);
+				i++;
+			}
+			break;
+		}
+		i = lex_expression(l, i, end, false);
+		run_start = i;
 	}
+	l.close(i);
+	return i;
 };
 
 /**
- * Emits an attribute value container `[eq, value_end)` — `attr_equals`, the
- * quotes, and the content: entities (plus svelte expressions) for plain
- * values, or (for `style=`/`on*=` special attrs) a `value` container
- * embedding `embed_lang`. The `value` container appears only when the content
+ * Emits an html or xml attribute value container `[eq, value_end)` —
+ * `attr_equals`, the quotes, and the content: entities for plain values, or
+ * (for `style=`/`on*=` special attrs) a `value` container embedding
+ * `embed_lang`. The `value` container appears only when the content
  * is non-empty and starts immediately after the opening quote with a non-space
  * char.
  */
@@ -248,14 +277,13 @@ const lex_markup_attr_value = (
 	quoted: boolean,
 	closed: boolean,
 	embed_lang: string | null,
-	mode: MarkupLexMode,
 	cache: MarkupProbeCache
 ): void => {
 	l.open(T_ATTR_VALUE, eq);
 	l.leaf(T_ATTR_EQUALS, eq, eq + 1);
 	if (quoted) l.leaf(T_ATTR_QUOTE, content_start - 1, content_start);
 	if (embed_lang === null) {
-		lex_markup_value_content(l, content_start, content_end, mode, cache);
+		lex_markup_entities(l, content_start, content_end, cache);
 	} else if (content_end > content_start && !is_space(l.text.charCodeAt(content_start))) {
 		l.open(embed_lang === 'css' ? T_VALUE_CSS : T_VALUE_JS, content_start);
 		l.embed(embed_lang, content_start, content_end);
@@ -408,14 +436,11 @@ const lex_markup_tag = (
 
 		const v = skip_space(text, eq + 1, end);
 		const vc = v < end ? text.charCodeAt(v) : 0;
-		if (vc === 123 && mode.lex_expression !== null) {
-			// `={expr}` — the value is an expression
+		if (mode.lex_expression !== null) {
 			lex_markup_attr_name(l, an_start, an_end, mode);
-			l.open(T_ATTR_VALUE, eq);
-			l.leaf(T_ATTR_EQUALS, eq, eq + 1);
-			const expr_end = mode.lex_expression(l, v, end, false);
-			l.close(expr_end);
-			j = expr_end;
+			const quote = vc === 34 || vc === 39 ? vc : 0;
+			const from = quote === 0 ? v : v + 1;
+			j = lex_markup_expression_value(l, eq, from, end, quote, mode.lex_expression, cache);
 			continue;
 		}
 		let content_start;
@@ -457,7 +482,6 @@ const lex_markup_tag = (
 				quoted,
 				closed,
 				special_lang,
-				mode,
 				cache
 			);
 			l.close(value_end);
@@ -472,7 +496,6 @@ const lex_markup_tag = (
 				quoted,
 				closed,
 				null,
-				mode,
 				cache
 			);
 		}

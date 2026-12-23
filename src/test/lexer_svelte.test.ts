@@ -163,6 +163,32 @@ describe('lexer_svelte blocks', () => {
 		]);
 	});
 
+	test('key blocks', () => {
+		assert.deepEqual(tokens_of('{#key x}'), [
+			['svelte_expression', '{#key x}'],
+			['block', '{#key x}'],
+			['punctuation', '{'],
+			['special_keyword', '#key'],
+			['lang_ts', 'x'],
+			['punctuation', '}']
+		]);
+		assert.deepEqual(picked('{/key}', ['block', 'special_keyword']), [
+			['block', '{/key}'],
+			['special_keyword', '/key']
+		]);
+	});
+
+	test('`:else if` is one keyword whatever the whitespace in it', () => {
+		assert.deepEqual(picked('{:else  if x}', ['special_keyword', 'lang_ts']), [
+			['special_keyword', ':else  if'],
+			['lang_ts', 'x']
+		]);
+		assert.deepEqual(picked('{:else\n\tif x}', ['special_keyword']), [
+			['special_keyword', ':else\n\tif']
+		]);
+		assert.deepEqual(picked('{:else  iffy}', ['special_keyword']), [['special_keyword', ':else']]);
+	});
+
 	test('snippet blocks lex their signature as ts', () => {
 		assert.deepEqual(picked('{#snippet greet(name: string)}', ['special_keyword', 'function']), [
 			['special_keyword', '#snippet'],
@@ -213,6 +239,48 @@ describe('lexer_svelte each', () => {
 		);
 	});
 
+	test('the last `as` splits, after any type assertions', () => {
+		const split_of = (text: string): Array<string> => {
+			const tokens = syntax_events_to_tokens(syntax_styler_global.lex(text, 'svelte'));
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+			return tokens.filter((t) => t.type === 'lang_ts').map((t) => text.slice(t.start, t.end));
+		};
+		for (const [expression, context] of [
+			['items as Item[]', 'item'],
+			['items as unknown as Item[]', 'item, i (item.id)'],
+			['items as Map<string, Item>', '[k, v]'],
+			['items as (() => void)[]', 'item'],
+			['items as Array<{a: 1}>', '{ a = b as c }'],
+			["items as Array<'}'>", 'item'],
+			['items', 'as'],
+			['items as Item[]', 'as'],
+			['items', 'item, as (as.id)'],
+			['items', 'item (item as Key)'],
+			['items', 'item /* same as before */'],
+			['items', 'item (/[(]/.test(item) ? a : b)'],
+			['items', 'item (`)` as Key)'],
+			['as', 'item'],
+			['a | as', 'item']
+		] as const) {
+			assert.deepEqual(
+				split_of(`{#each ${expression} as ${context}} b as c{/each}`),
+				[expression, context],
+				`${expression} as ${context}`
+			);
+		}
+		// not an `as` that nothing follows yet
+		assert.deepEqual(split_of('{#each items as item as}'), ['items', 'item as']);
+		assert.deepEqual(
+			picked('{#each items as Item[] as item}', ['special_keyword', 'type_assertion', 'keyword']),
+			[
+				['special_keyword', '#each'],
+				['special_keyword', 'as'],
+				['type_assertion', 'Item'],
+				['keyword', 'as']
+			]
+		);
+	});
+
 	test('a styler without ts still splits at `as`', () => {
 		const styler = new SyntaxStyler();
 		styler.add_lang(lexer_svelte);
@@ -248,6 +316,20 @@ describe('lexer_svelte await', () => {
 	test('a `.then` call is not the `then` split', () => {
 		assert.deepEqual(picked('{#await api.load().then(parse)}', ['keyword', 'lang_ts']), [
 			['lang_ts', 'api.load().then(parse)']
+		]);
+	});
+
+	test('a `.then` call is not the `then` split in a styler without ts', () => {
+		const styler = new SyntaxStyler();
+		styler.add_lang(lexer_svelte);
+		const text = '{#await p.then(f) then v}';
+		const tokens = syntax_events_to_tokens(styler.lex(text, 'svelte'))
+			.map((t) => [t.type, text.slice(t.start, t.end)])
+			.filter(([type]) => type === 'keyword' || type === 'lang_ts');
+		assert.deepEqual(tokens, [
+			['lang_ts', 'p.then(f)'],
+			['keyword', 'then'],
+			['lang_ts', 'v']
 		]);
 	});
 
@@ -421,6 +503,58 @@ describe('lexer_svelte tags', () => {
 			['attr_value', '="a {b} c"'],
 			['svelte_expression', '{b}']
 		]);
+	});
+
+	test('a quote or a delimiter in an expression does not end its value', () => {
+		const text = '<a class="{x ? "a" : "b"} c" b>{y}</a>';
+		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+		assert.deepEqual(picked(text, ['attr_name', 'attr_value', 'svelte_expression', 'string']), [
+			['attr_name', 'class'],
+			['attr_value', '="{x ? "a" : "b"} c"'],
+			['svelte_expression', '{x ? "a" : "b"}'],
+			['string', '"a"'],
+			['string', '"b"'],
+			['attr_name', 'b'],
+			['svelte_expression', '{y}']
+		]);
+		assert.deepEqual(picked("<a b='{'}'}{'c'}' d>", ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', "='{'}'}{'c'}'"],
+			['attr_name', 'd']
+		]);
+		assert.deepEqual(picked('<a b=c{x > "d"}e f>', ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', '=c{x > "d"}e'],
+			['attr_name', 'f']
+		]);
+	});
+
+	test('an unquoted value runs through its expressions and ends at `=` or `/>`', () => {
+		for (const text of ['<a b={x}{y}px c>', '<a b=c{x}/>', '<a b={x}/>', '<a b=c=d>', '<a b=/>']) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+		}
+		assert.deepEqual(picked('<a b={x}{y}px c>', ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', '={x}{y}px'],
+			['attr_name', 'c']
+		]);
+		assert.deepEqual(picked('<a b=c{x}/>', ['attr_value']), [['attr_value', '=c{x}']]);
+		assert.deepEqual(picked('<a b={x}/>', ['attr_value']), [['attr_value', '={x}']]);
+		assert.deepEqual(picked('<a b=/x/y/>', ['attr_value']), [['attr_value', '=/x/y']]);
+		// a leading `/` is the value, even before a `>`
+		assert.deepEqual(picked('<a b=/>', ['attr_value']), [['attr_value', '=/']]);
+		assert.deepEqual(picked('<a b=c=d>', ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', '=c'],
+			['attr_name', 'd']
+		]);
+	});
+
+	test('an unterminated quoted value, or an expression in one, extends to the end', () => {
+		for (const text of ['<a b="c {d} e>', '<a b="c {d" e>']) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+			assert.deepEqual(picked(text, ['attr_value']), [['attr_value', text.slice(4)]]);
+		}
 	});
 
 	test('style and on* attributes are ordinary in svelte', () => {

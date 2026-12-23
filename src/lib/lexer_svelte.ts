@@ -29,10 +29,12 @@ import {
  * An expression's closing brace is the one the ts lexer reaches as it tokenizes
  * the interior, so braces nest to any depth and those in strings, templates,
  * comments, and regexes don't count (`{'}'}` works). `{#each}` and `{#await}`
- * split at the `as`/`then` ts stops at the same way. Two forms find the brace
- * before lexing instead, by a scan that knows strings, templates, and comments
- * but not regexes (`scan_balanced_braces`): a plain expression that starts with
- * `/`, and an unknown sigil word.
+ * split at the `as`/`then` ts stops at the same way, except that type assertions,
+ * or a list named `as`, move an `{#each}`'s split to a later `as`
+ * (`find_each_as`). Two forms find the brace before lexing instead, by a scan
+ * that knows strings, templates, and comments but not regexes
+ * (`scan_balanced_braces`): a plain expression that starts with `/`, and an
+ * unknown sigil word.
  *
  * Resilience: an unterminated expression extends to the end of the window.
  *
@@ -58,6 +60,7 @@ const BLOCK_WORDS: Set<string> = new Set([
 	'then',
 	'catch',
 	'each',
+	'key',
 	'html',
 	'debug',
 	'snippet'
@@ -79,9 +82,9 @@ const lex_ts_interior = (l: Lexer, from: number, to: number): void => {
 
 /**
  * Finds `word` at bracket-depth 0 in `[from, to)` with identifier boundaries
- * on both sides, skipping strings/templates. Returns its index or -1 — the
- * `as`/`then` splitter for each/await forms when no ts lexer is registered to
- * find it.
+ * on both sides, skipping strings, templates, and member names. Returns its
+ * index or -1 — the `as`/`then` splitter for each/await forms when no ts lexer
+ * is registered to find it.
  */
 const find_top_level_word = (text: string, from: number, to: number, word: string): number => {
 	let depth = 0;
@@ -102,12 +105,55 @@ const find_top_level_word = (text: string, from: number, to: number, word: strin
 			!is_ident(text.charCodeAt(i - 1)) &&
 			!is_ident(text.charCodeAt(i + word.length))
 		) {
-			return i;
+			// `p.then` is a member
+			if (text.charCodeAt(trim_space_end(text, from, i) - 1) !== 46) return i;
+			i += word.length;
 		} else {
 			i++;
 		}
 	}
 	return -1;
+};
+
+/**
+ * Returns the index of the `as` that splits an `{#each}`, given the first one
+ * at `first`: the last outside every bracket with a pattern after it. One before
+ * it is a type assertion's (`{#each items as Item[] as item}`) or the name of the
+ * list (`{#each as as item}`).
+ *
+ * The scan stops at the expression's `}`, and at a `/` or a backtick, which could
+ * start a regex, comment, or template it would misread. It then takes the last
+ * `as` it saw.
+ */
+const find_each_as = (text: string, first: number, end: number): number => {
+	let last = first;
+	let braces = 0;
+	let brackets = 0; // `(` and `[`
+	let i = first + 2;
+	while (i < end) {
+		const c = text.charCodeAt(i);
+		if (c === 47 || c === 96) break;
+		if (c === 34 || c === 39) {
+			i = skip_quoted(text, i, end, c);
+		} else if (is_ident(c)) {
+			const start = i;
+			while (i < end && is_ident(text.charCodeAt(i))) i++;
+			if (braces === 0 && brackets === 0 && i - start === 2 && text.startsWith('as', start)) {
+				const after = skip_space(text, i, end);
+				const a = after < end ? text.charCodeAt(after) : 0;
+				if (is_ident(a) || a === 123 || a === 91) last = start;
+			}
+		} else {
+			if (c === 123) braces++;
+			else if (c === 125) {
+				if (braces === 0) break;
+				braces--;
+			} else if (c === 40 || c === 91) brackets++;
+			else if ((c === 41 || c === 93) && brackets > 0) brackets--;
+			i++;
+		}
+	}
+	return last;
 };
 
 /**
@@ -203,12 +249,16 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 		while (word_end < end && is_ident(text.charCodeAt(word_end))) word_end++;
 		const word = text.slice(from + 2, word_end);
 		let keyword_end = word_end;
-		if (
-			word === 'else' &&
-			text.startsWith(' if', word_end) &&
-			!is_ident(text.charCodeAt(word_end + 3))
-		) {
-			keyword_end = word_end + 3; // `:else if` is one special_keyword
+		if (word === 'else') {
+			const if_start = skip_space(text, word_end, end);
+			if (
+				if_start > word_end &&
+				if_start + 2 <= end &&
+				text.startsWith('if', if_start) &&
+				!is_ident(text.charCodeAt(if_start + 2))
+			) {
+				keyword_end = if_start + 2; // `:else if` is one special_keyword
+			}
 		}
 		if (!BLOCK_WORDS.has(word)) {
 			// unknown sigil word — plain expression, bounded before ts sees it
@@ -227,8 +277,19 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 			l.leaf(T_PUNCTUATION, from, from + 1);
 			l.leaf(T_SPECIAL_KEYWORD, from + 1, keyword_end);
 			const split_word = is_each ? 'as' : 'then';
+			const expression_events = l.events_len;
 			close = lex_ts_to_brace(l, from, keyword_end, end, false, split_word);
 			if (close !== -1 && text.charCodeAt(close) !== 125) {
+				if (is_each) {
+					const each_as = find_each_as(text, close, end);
+					if (each_as !== close) {
+						// the `as` ts stopped at belongs to the list expression: lex that
+						// again, up to the one that splits
+						l.events_len = expression_events;
+						lex_ts_interior(l, keyword_end, each_as);
+						close = each_as;
+					}
+				}
 				const split_end = close + split_word.length;
 				l.leaf(T_KEYWORD, close, split_end);
 				close = lex_ts_to_brace(l, from, split_end, end, false, '');

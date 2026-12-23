@@ -151,6 +151,12 @@ describe('md snippet_prefix', () => {
 		]);
 	});
 
+	test('a line whose backticks close on it is not a fence', () => {
+		assert.deepEqual(prefixes(lexer_md, ['```js```\ntext', 'more']), ['', '']);
+		// a tilde fence's info string can hold a backtick
+		assert.deepEqual(prefixes(lexer_md, ['~~~ a`b\ntext', 'more']), ['', '~~~ a`b\n']);
+	});
+
 	test('no fence and nothing open means no prefix', () => {
 		assert.strictEqual(prefix(lexer_md, '# heading\n\ntext'), '');
 	});
