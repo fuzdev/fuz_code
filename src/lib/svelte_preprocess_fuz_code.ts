@@ -76,12 +76,13 @@ export interface PreprocessFuzCodeOptions {
  * `syntax_styler`, and:
  *
  * - for `Code`, `content` is a static string or a ternary chain of up to 10 of them
- * - for `CodeDiff`, `a` and `b` are static strings, `context_lines`, `elide`,
- *   `intraline`, `line_numbers`, and `max_cost` are absent or literals, `elide`
- *   isn't `'expand'`, and there's no `highlight`
+ * - for `CodeDiff`, `a` and `b` are static strings, `elide` is absent or a static
+ *   string other than `'expand'`, `context_lines`, `intraline`, `line_numbers`,
+ *   and `max_cost` are absent or literals, and there's no `highlight`
  *
- * The `split` of a `CodeDiff` can be any expression. When it isn't a literal,
- * both views are rendered and the expression picks one.
+ * The `split` of a `CodeDiff` can be any `{expression}`, but not a quoted value.
+ * When it isn't a boolean literal, both views are rendered and the expression
+ * picks one.
  *
  * Names aren't scoped. In a block that binds the name of a top-level `const`, as
  * in `{#each codes as code}`, a usage compiles to the `const`'s value. Give the
@@ -257,8 +258,8 @@ const extract_static_boolean = (value: AST.Attribute['value']): boolean | null =
 };
 
 /**
- * Extracts a number a prop is statically known to receive: a number literal,
- * optionally negated, or `Infinity`. Returns `null` for anything else.
+ * Extracts a number a prop is statically known to receive: a number literal or
+ * `Infinity`, optionally negated. Returns `null` for anything else.
  */
 const extract_static_number = (value: AST.Attribute['value']): number | null => {
 	if (value === true || Array.isArray(value)) return null;

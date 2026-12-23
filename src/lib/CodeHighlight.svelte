@@ -2,7 +2,7 @@
 @component
 Renders source code in a `<code>` element, styled with the
 [CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API),
-which colors ranges of one text node, or with HTML like `Code` where the API is missing.
+which colors ranges of one text node. Where the API is missing, it renders HTML like `Code`.
 
 Import `theme_highlight.css` instead of `theme.css`, and without fuz_css also
 `theme_variables.css`. It styles both forms, but the API can't apply its bold and italic.
@@ -30,7 +30,6 @@ Experimental: use `Code` in production.
 		children,
 		...rest
 	}: SvelteHTMLElements['code'] & {
-		/** The source code to syntax highlight. */
 		content: string;
 		/**
 		 * The id or alias of a language registered in `syntax_styler`, such as
@@ -70,8 +69,8 @@ Experimental: use `Code` in production.
 		 * Optional snippet to customize how the code is rendered. What it receives
 		 * depends on the form (see `mode`):
 		 *
-		 * - HTML: the generated HTML string. It isn't used when `content` renders as
-		 *   plain text (see `lang`).
+		 * - HTML: the generated HTML string. The snippet isn't used when `content`
+		 *   renders as plain text (see `lang`).
 		 * - the Highlight API: `content` itself, to render as text directly in the
 		 *   `<code>`. Text inside an element isn't highlighted.
 		 */

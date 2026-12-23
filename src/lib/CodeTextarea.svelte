@@ -53,8 +53,6 @@ Experimental.
 		wrapper_attrs?: SvelteHTMLElements['div'];
 	} = $props();
 
-	// the backdrop <pre> holds the text node that gets highlighted *and* is the
-	// scroll container kept in sync with the textarea
 	let backdrop: HTMLElement | undefined = $state.raw();
 	let textarea: HTMLTextAreaElement | undefined = $state.raw();
 
@@ -111,9 +109,9 @@ Experimental.
 	/* The textarea keeps fuz_css's native textarea styling — padding, border (with
 	   its hover/focus) and the page-inherited font size and tab size. Only the
 	   overlay deltas are set: transparent text/background so the backdrop shows
-	   through, a mono font, a visible caret (the text itself is transparent), and
-	   `line-height: inherit` to undo the `line-height: normal` fuz_css forces on
-	   inputs, so it tracks the page and matches the backdrop. */
+	   through, a mono font, a caret in the text color, and `line-height: inherit`
+	   to undo the `line-height: normal` fuz_css forces on inputs, so it tracks the
+	   page and matches the backdrop. */
 	.code_textarea textarea {
 		position: relative;
 		z-index: 1;

@@ -156,7 +156,7 @@ describe('lex_syntax', () => {
 		assert.deepEqual(syntax_events_to_tokens(kept), tokens);
 	});
 
-	test('a lexer that calls lex_syntax gets a buffer of its own', () => {
+	test('a nested lex_syntax call leaves the outer buffer alone', () => {
 		let inner: LexedSyntax | null = null;
 		const lang_outer: SyntaxLang = {
 			id: 'test_reentrant',

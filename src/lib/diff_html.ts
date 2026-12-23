@@ -102,10 +102,10 @@ export interface DiffSide {
 	 */
 	prepare_fragments(first: number, last: number): void;
 	/**
-	 * Renders lines `first` through `last` with the text in `marks` wrapped in
-	 * `<mark>` (see `RenderSyntaxHtmlLinesOptions.marks`). The range is clamped to
-	 * the side's lines. The result isn't cached, since the marks depend on what
-	 * the side is diffed against.
+	 * Renders lines `first` through `last` with `marks`, ranges of offsets into the
+	 * whole `text`, wrapped in `<mark>` (see `RenderSyntaxHtmlLinesOptions.marks`).
+	 * The range of lines is clamped to the side's. The result isn't cached, since
+	 * the marks depend on what the side is diffed against.
 	 */
 	render_fragments(first: number, last: number, marks?: Array<SyntaxHtmlMark>): Array<string>;
 }
@@ -234,14 +234,13 @@ export interface DiffRowSource {
 	/**
 	 * How many unchanged lines the elided region at rows `[start, end)` stands
 	 * for, including lines the source holds no rows for. `null` when that's
-	 * unknown, as it can be after a patch's last hunk, since a patch doesn't say
-	 * how long the file is.
+	 * unknown, as it can be after a patch's last hunk.
 	 */
 	elided_count(start: number, end: number): number | null;
 	/**
 	 * The last `b` line number at or before row `index`, or `0` when there's none
-	 * or `index` is `-1`. For a removed row that's the `b` line it follows, even
-	 * one no row holds, so the renderers can't read it off the earlier rows.
+	 * or `index` is `-1`. For a removed row that's the `b` line it follows, which
+	 * a patch may hold no row for.
 	 */
 	b_through(index: number): number;
 	/**
@@ -543,8 +542,8 @@ class DiffModelState implements DiffModel {
 	}
 
 	hunk_ranges(context_lines = 3): ReadonlyArray<Readonly<DiffRowRange>> {
-		// `diff_hunks` windows by index arithmetic, so a negative, fractional,
-		// or `NaN` count would yield hunks that don't cover the changed lines
+		// `diff_hunks` windows by index arithmetic, which goes wrong on a negative,
+		// fractional, or `NaN` count
 		const count = context_lines >= 0 ? Math.floor(context_lines) : 0;
 		const cached = this.#hunk_ranges.get(count);
 		if (cached) return cached;
@@ -564,8 +563,8 @@ class DiffModelState implements DiffModel {
 
 	elided_count(start: number, end: number): number {
 		const { lines } = this;
-		// the `a` lines just before the gap and just after it; every line
-		// numbers both sides here, so a gap holds exactly what lies between
+		// the `a` lines just before the gap and just after it; the model
+		// holds every `a` line, so the gap holds exactly what lies between
 		let before = 0;
 		for (let i = start - 1; i >= 0; i--) {
 			const a_line = lines[i]!.a_line;
@@ -1225,8 +1224,8 @@ class DiffPatchSourceState implements DiffPatchSource {
 /**
  * Creates a `DiffPatchSource` from one file's `hunks`, in order, as
  * `diff_hunks_parse` of `@fuzdev/fuz_util/diff.ts` reads them from `git diff`
- * output. No hunks, as for a pure rename, is one count row. Nothing is lexed
- * until rows are drawn.
+ * output. No hunks, as for a pure rename, is one count row, or no row when a line
+ * count is `0`. Nothing is lexed until rows are drawn.
  *
  * @throws Error if the hunks are malformed (such as lines that don't match the
  *   hunk's start and counts, or hunks out of order), or if a line count
@@ -1397,8 +1396,6 @@ const clamp_range = (model: DiffRowSource, start: number, end: number): [number,
  * Pushes a row's text span, holding its line's highlighted `fragment`, onto
  * `out`. An empty line gets a `<br>`, which is there to keep the blank line in
  * a copied selection.
- *
- * @mutates out - pushes the span's pieces
  */
 const push_text = (out: Array<string>, line: DiffLine, fragment: string): void => {
 	out.push(
@@ -1506,10 +1503,7 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
 		out.push(close);
 	};
 
-	// lays out the visual rows: context beside itself, and within a change
-	// each paired remove beside its add, with the unpaired lines between two
-	// pairs zipped top-aligned and the shorter side padded; a pair split by
-	// the range's edge lays out as unpaired lines
+	// the layout is described on `render_diff_split_rows_html`
 	let i = start;
 	while (i < end) {
 		while (h < hunks.length && hunks[h]!.end <= i) h++;
@@ -1563,8 +1557,8 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
  * Within a change, paired lines sit side by side and the unpaired lines between
  * two pairs are top-aligned. A side with no line in a row gets an empty
  * `diff_spacer` cell, which has no line numbers. A range that cuts through a
- * change lays out only the lines inside it. One whose partner is outside is
- * placed as unpaired, but keeps its emphasis.
+ * change lays out only the lines inside it. A line whose partner is outside the
+ * range is placed as unpaired, but keeps its emphasis.
  */
 export const render_diff_split_rows_html = (
 	model: DiffRowSource,
@@ -1919,8 +1913,8 @@ const render_expand_row = (
  * `DiffExpandDirection`. It's inside a count row,
  * `<div class="diff_skip diff_expand">`, whose `data-b-start` and `data-b-end`
  * are the hidden `b` lines. On a click, add what `diff_expand_range` returns for
- * them to `expanded`. Lines the source holds no rows for are a count row with
- * no controls, except that `'omit'` counts the whole region in one row.
+ * them to `expanded`. Lines the source holds no rows for are counted in a row
+ * with no controls.
  */
 export const render_diff_segments = (
 	model: DiffRowSource,
@@ -2042,10 +2036,6 @@ export const render_diff_segments = (
 	return segments;
 };
 
-/**
- * Renders the whole document: each hunk's rows, and between them the elided
- * unchanged regions as `elide` says.
- */
 const render_model = (
 	model: DiffRowSource,
 	options: RenderDiffModelOptions,
@@ -2123,8 +2113,6 @@ export interface DiffHighlightRow {
  * Sets the `diff_highlight` class on the rows under `root` to match
  * `highlight`, as the renderers' `highlight` option would, without rendering
  * them again. Rows are found by their `data-a` and `data-b` attributes.
- *
- * @mutates root - toggles the `diff_highlight` class on its rows
  */
 export const apply_diff_highlight = (
 	root: { querySelectorAll(selector: string): Iterable<DiffHighlightRow> },

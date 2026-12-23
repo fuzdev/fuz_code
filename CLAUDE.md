@@ -294,7 +294,7 @@ buttons, inert until hydration, so the hydrated markup is the server's.
 
 Within a change (a run of removes and the adds after it), lines pair by
 similarity: among the ways to pair removed with added lines without
-crossing, `pair_lines` takes the one with the highest total similarity, so a
+crossing, `pair_change` takes the one with the highest total similarity, so a
 removed line pairs with the line it became wherever that sits in the run.
 Pairs get the intra-line emphasis and sit side by side in the split view;
 the unpaired lines between two pairs are top-aligned. A change whose
@@ -423,9 +423,10 @@ statically known (strings and ternary chains, resolved through top-level
 bindings) and rewrites them to `dangerous_raw_html`. It does the same for
 `CodeDiff` usages whose `a` and `b` are static strings: `a` becomes
 `dangerous_raw_html` and `b` is removed. The props that shape the rows must
-each be absent or a literal, since the rows are rendered at build time; a
-`split` that is any other expression gets both views pre-rendered behind it
-(`(expr) ? split_html : unified_html`), so a view toggle stays static. It
+each be absent or a literal (`elide` can be any static string), since the rows
+are rendered at build time; a `split` expression that isn't a boolean literal
+gets both views pre-rendered behind it (`(expr) ? split_html : unified_html`),
+so a view toggle stays static, and a quoted `split` is left to runtime. It
 skips usages with spreads, a custom `syntax_styler`, a `highlight`,
 `elide="expand"`, or a
 non-static or unregistered `lang`, leaving them to runtime. The `code_imports` and

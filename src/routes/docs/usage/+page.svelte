@@ -89,10 +89,11 @@ export default defineConfig({
 			of those) is replaced with pre-rendered HTML. Anything else is left for runtime styling.
 		</p>
 		<p>
-			A <DeclarationLink name="CodeDiff" /> is pre-rendered when its <code>a</code> and
-			<code>b</code> are statically known strings and the props that shape its rows are literals.
-			Its <code>split</code> can be any expression: a dynamic one gets both views pre-rendered, so
-			switching between them needs no diffing at runtime.
+			A <DeclarationLink name="CodeDiff" /> whose <code>a</code> and <code>b</code> are statically
+			known strings can be pre-rendered too (see
+			<DeclarationLink name="svelte_preprocess_fuz_code" />). Its <code>split</code> can be any
+			expression: a dynamic one gets both views pre-rendered, so switching between them needs no
+			diffing at runtime.
 		</p>
 	</TomeSection>
 	<TomeSection>
