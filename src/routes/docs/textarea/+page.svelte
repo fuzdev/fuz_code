@@ -41,8 +41,8 @@
 		</p>
 		{#if !supported}
 			<p class="color_e_60">
-				⚠️ This browser does not support the CSS Custom Highlight API — the textarea still works, but
-				text is shown without highlighting.
+				⚠️ This browser does not support the CSS Custom Highlight API — the textarea still works,
+				but text is shown without highlighting.
 			</p>
 		{/if}
 
