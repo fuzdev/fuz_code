@@ -278,20 +278,19 @@ export class Lexer {
 	static readonly shape_anchor: Lexer = new Lexer();
 
 	/**
-	 * @param events - the buffer to emit into from index 0, at least 3 long: a
-	 *   shorter one can lose events. When it fills, `this.events` becomes a larger
-	 *   copy.
+	 * @param events - the buffer to emit into from index 0. When it fills,
+	 *   `this.events` becomes a larger copy.
 	 */
 	constructor(events: Int32Array = new Int32Array(256)) {
 		this.events = events;
 	}
 
 	/**
-	 * The cold path of the emitters' capacity checks. They call it once per event,
-	 * so doubling has to make room for a whole record.
+	 * The cold path of the emitters' capacity checks. They call it once per event, so
+	 * it makes room for the longest record, a leaf's 3 ints, however short the buffer.
 	 */
 	#grow(): void {
-		const next = new Int32Array(this.events.length * 2);
+		const next = new Int32Array(Math.max(this.events.length * 2, this.events_len + 3));
 		next.set(this.events);
 		this.events = next;
 	}

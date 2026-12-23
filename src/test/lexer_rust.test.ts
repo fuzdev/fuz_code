@@ -66,6 +66,11 @@ describe('lexer_rust', () => {
 		]);
 	});
 
+	test('byte escapes', () => {
+		assert.deepEqual(tokens_of("'\\x7f'"), [['char', "'\\x7f'"]]);
+		assert.deepEqual(tokens_of("b'\\xFF'"), [['char', "b'\\xFF'"]]);
+	});
+
 	test('char escapes, unicode escapes, and astral chars', () => {
 		assert.deepEqual(tokens_of("'\\n'"), [['char', "'\\n'"]]);
 		assert.deepEqual(tokens_of("'\\''"), [['char', "'\\''"]]);
@@ -246,6 +251,21 @@ describe('lexer_rust', () => {
 		assert.deepEqual(tokens_of('x.0'), [
 			['punctuation', '.'],
 			['number', '0']
+		]);
+	});
+
+	test('a nested tuple index is two integers, not a float', () => {
+		assert.deepEqual(tokens_of('x.0.1'), [
+			['punctuation', '.'],
+			['number', '0'],
+			['punctuation', '.'],
+			['number', '1']
+		]);
+		assert.deepEqual(tokens_of('x.0..1.5'), [
+			['punctuation', '.'],
+			['number', '0'],
+			['operator', '..'],
+			['number', '1.5']
 		]);
 	});
 

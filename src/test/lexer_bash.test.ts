@@ -49,6 +49,15 @@ describe('lexer_bash variables and expansions', () => {
 		]);
 	});
 
+	test('an unbraced positional parameter is one digit', () => {
+		assert.deepEqual(picked('"$10 $1a ${10} $a1"', ['variable']), [
+			['variable', '$1'],
+			['variable', '$1'],
+			['variable', '${10}'],
+			['variable', '$a1']
+		]);
+	});
+
 	test('command substitution is a container with nested bash', () => {
 		assert.deepEqual(tokens_of('$(echo hi)'), [
 			['command_substitution', '$(echo hi)'],
@@ -159,6 +168,65 @@ describe('lexer_bash arithmetic', () => {
 	});
 });
 
+describe('lexer_bash shifts in arithmetic', () => {
+	test('`<<` is an operator in `((…))` and `$((…))`, not a heredoc', () => {
+		for (const text of [
+			'((x << 2))\necho hi\n',
+			'((y = (x << 2) + 1))\necho hi\n',
+			'(((x << 2)))\necho hi\n',
+			'y=$((x << 2))\necho hi\n',
+			'y=$(( (x + 1) << 2 ))\necho hi\n',
+			'for ((i = 0; i < x << 2; i++)); do :; done\necho hi\n'
+		]) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+			assert.deepEqual(picked(text, ['heredoc', 'heredoc_delimiter']), [], text);
+			assert.ok(
+				picked(text, ['operator']).some(([, t]) => t === '<<'),
+				text
+			);
+			assert.deepEqual(picked(text, ['builtin']), [['builtin', 'echo']], text);
+		}
+	});
+
+	test('the digit before `<<` in arithmetic is a number, not a file descriptor', () => {
+		assert.deepEqual(picked('((1<<2))', ['number', 'file_descriptor', 'operator']), [
+			['number', '1'],
+			['operator', '<<'],
+			['number', '2']
+		]);
+		// two nested subshells, which only look like arithmetic
+		assert.deepEqual(picked('((a 4>&-) | b)', ['number', 'file_descriptor']), [
+			['file_descriptor', '4']
+		]);
+	});
+
+	test('a heredoc still starts after arithmetic, and in what only looks like it', () => {
+		for (const text of [
+			'((x << 2)); cat <<EOF\nhi\nEOF\n',
+			'echo $((x << 2)) <<EOF\nhi\nEOF\n',
+			'((echo a) ; cat <<EOF\nhi\nEOF\n)\n',
+			'((echo a) ; (cat <<EOF\nhi\nEOF\n))\n',
+			'echo $((echo a) ; cat <<EOF\nhi\nEOF\n)\n',
+			'(( $(cat <<EOF\n1\nEOF\n) << 2 ))\n'
+		]) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+			assert.deepEqual(
+				picked(text, ['heredoc_delimiter']),
+				[
+					['heredoc_delimiter', '<<EOF'],
+					['heredoc_delimiter', 'EOF']
+				],
+				text
+			);
+		}
+	});
+
+	test('an unclosed `((` does not carry into the next lex', () => {
+		tokens_of('((x');
+		assert.deepEqual(picked('cat <<EOF\nhi\nEOF\n', ['heredoc']), [['heredoc', '<<EOF\nhi\nEOF']]);
+	});
+});
+
 describe('lexer_bash numbers, operators, descriptors', () => {
 	test('number formats', () => {
 		assert.deepEqual(picked('x=0xFF y=077 z=2#1010 w=42', ['number']), [
@@ -219,6 +287,97 @@ describe('lexer_bash heredocs', () => {
 		const tokens = tokens_of(text);
 		assert.ok(tokens.some(([type, t]) => type === 'heredoc_delimiter' && t === 'EOF'));
 		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+	});
+
+	test('<<- strips tabs from the closing delimiter line, not spaces', () => {
+		const text = 'cat <<-EOF\n  EOF\nbody\n\t\tEOF\necho hi\n';
+		assert.deepEqual(picked(text, ['heredoc', 'builtin']), [
+			['heredoc', '<<-EOF\n  EOF\nbody\n\t\tEOF'],
+			['builtin', 'echo']
+		]);
+	});
+
+	test('the delimiter is a whole shell word, with its quoting removed', () => {
+		// each opener with the line that closes it, as bash 5.2 reads them
+		for (const [opener, closer, expands] of [
+			['<<EOF-1', 'EOF-1', true],
+			['<<a.b', 'a.b', true],
+			['<<$x', '$x', true],
+			["<<'EOF-1'", 'EOF-1', false],
+			['<<"A B"', 'A B', false],
+			['<<\\EOF', 'EOF', false],
+			['<<E"O F"', 'EO F', false],
+			["<<$'EOF'", 'EOF', false],
+			['<<"a\\"b c"', 'a"b c', false],
+			["<<$'a\\'b c'", "a'b c", false],
+			["<<$'a\\\\b'", 'a\\b', false]
+		] as const) {
+			const text = `cat ${opener}\n$v\n${closer}\necho hi\n`;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+			assert.deepEqual(
+				picked(text, ['heredoc_delimiter', 'variable', 'builtin']),
+				[
+					['heredoc_delimiter', opener],
+					...(expands ? [['variable', '$v'] as [string, string]] : []),
+					['heredoc_delimiter', closer],
+					['builtin', 'echo']
+				],
+				opener
+			);
+		}
+	});
+
+	test('the delimiter word ends at a shell metacharacter', () => {
+		for (const rest of ['; echo', '|echo', '>f echo', ' && echo']) {
+			const text = `cat <<EOF${rest}\nhi\nEOF\n`;
+			assert.deepEqual(picked(text, ['heredoc_delimiter']), [
+				['heredoc_delimiter', '<<EOF'],
+				['heredoc_delimiter', 'EOF']
+			]);
+		}
+	});
+
+	test('a line continuation ends the delimiter word', () => {
+		const text = 'cat <<EOF\\\n| tr a-z A-Z\nhi $x\nEOF\n';
+		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+		assert.deepEqual(picked(text, ['heredoc_delimiter', 'operator', 'variable']), [
+			['heredoc_delimiter', '<<EOF'],
+			['operator', '|'],
+			['variable', '$x'],
+			['heredoc_delimiter', 'EOF']
+		]);
+	});
+
+	test('`<<` before a comment, a substitution, or no delimiter is an operator', () => {
+		assert.deepEqual(picked('cat << # c\necho\n', ['heredoc_delimiter', 'operator', 'comment']), [
+			['operator', '<<'],
+			['comment', '# c']
+		]);
+		for (const text of [
+			'cat <<$(foo)\nhi\n$(foo)\necho z\n',
+			'cat <<`a b`\nhi\n`a b`\necho z\n',
+			'cat <<${x y}\nhi\necho z\n',
+			'cat <<\necho\n',
+			"cat <<''\necho\n"
+		]) {
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'bash')), []);
+			assert.deepEqual(
+				picked(text, ['heredoc_delimiter', 'operator', 'builtin']),
+				[
+					['operator', '<<'],
+					['builtin', 'echo']
+				],
+				text
+			);
+		}
+	});
+
+	test('a backslash keeps a `$` in the body literal', () => {
+		const text = 'cat <<EOF\n\\$a \\\\$b \\\\\\$c \\$(d) $e\nEOF\n';
+		assert.deepEqual(picked(text, ['variable', 'command_substitution']), [
+			['variable', '$b'],
+			['variable', '$e']
+		]);
 	});
 
 	test('plain << requires the closing delimiter at column 0', () => {

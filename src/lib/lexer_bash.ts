@@ -20,9 +20,11 @@ import {
  * syntax (fish, PowerShell) are out of scope.
  *
  * Substitution interiors (`$(…)`, `$((…))`, and backticks) lex as ordinary bash, with no token
- * types of their own for arithmetic. A `<<` starts a heredoc even in arithmetic. `${…}` is one
- * `variable` token however its braces nest. Double-quoted strings and heredocs are containers for
- * the expansions inside them. A heredoc with a quoted delimiter has none, and backticks in a
+ * types of their own for arithmetic. After `((` or `$((`, a `<<` outside a nested substitution is
+ * a shift until the inner paren closes, so a heredoc at the start of a nested subshell
+ * (`$((cat <<EOF`) isn't recognized. `a[1<<2]=x` and `$[1<<2]` still read as a heredoc. `${…}` is
+ * one `variable` token however its braces nest. Double-quoted strings and heredocs are containers
+ * for the expansions inside them. A heredoc with a quoted delimiter has none, and backticks in a
  * heredoc aren't recognized.
  *
  * Keywords, builtins, and booleans are recognized by the word alone, not by its
@@ -86,8 +88,8 @@ WORDS.set('function', K_KEYWORD | F_FUNCTION);
 const WORD_INDEX = new WordIndex(WORDS);
 
 /**
- * `$`-followed single-char special variables (`$@ $# $? $$ $! $* $-`); digits
- * are handled by the `$word` scan.
+ * `$`-followed single-char special variables (`$@ $# $? $$ $! $* $-`), without
+ * the digits.
  */
 const SPECIAL_VAR: Set<number> = new Set([33, 64, 35, 36, 42, 63, 45]);
 
@@ -162,7 +164,7 @@ const scan_ansi_c = (text: string, i: number, end: number): number => {
 };
 
 /**
- * Emits a `$`-variable at `i` (`${…}`, `$word`, or `$special`), returning the
+ * Emits a `$`-variable at `i` (`${…}`, `$word`, `$1`, or `$special`), returning the
  * new position. A `$` with no valid expansion after it is plain text (returns
  * `i + 1` with no token).
  */
@@ -195,6 +197,11 @@ const scan_dollar_var = (l: Lexer, i: number, to: number): number => {
 		const end = j > to ? to : j;
 		l.leaf(T_VARIABLE, i, end);
 		return end;
+	}
+	// a positional parameter without braces is one digit: `$10` is `$1` and a `0`
+	if (is_digit(c1) && i + 2 <= to) {
+		l.leaf(T_VARIABLE, i, i + 2);
+		return i + 2;
 	}
 	if (is_ascii_word(c1)) {
 		let j = i + 1;
@@ -235,13 +242,13 @@ interface BashFrame {
 	to: number;
 	/** Mid-construct submode — an interrupted body scan resumed before the main scan. */
 	sub: number;
-	/** `S_HEREDOC`: the delimiter word, for resumed close-line discovery. */
+	/** `S_HEREDOC`: the delimiter word without its quoting, for resumed close-line discovery. */
 	hd_delim: string;
 	/** `S_HEREDOC`: quoted heredoc (a plain, unexpanded body). */
 	hd_quoted: boolean;
 	/** `S_HEREDOC`: an inline (contiguous, sole) heredoc vs a drained one — selects the resume position. */
 	hd_inline: boolean;
-	/** `S_HEREDOC`: `<<-` redirect — the close delimiter may be blank-indented. */
+	/** `S_HEREDOC`: `<<-` redirect — the close delimiter may be tab-indented. */
 	hd_dash: boolean;
 	/** `S_HEREDOC`: discovered closing delimiter start, or -1 when unterminated. */
 	hd_delim_start: number;
@@ -270,6 +277,12 @@ interface BashFrame {
 	 * would bring it to 0 terminates the window (recorded in `ret_a`).
 	 */
 	depth: number;
+	/**
+	 * Paren depth in arithmetic: at least 2 inside a `((…))` or `$((…))`, 1 between the
+	 * two parens that open a `((`, and 0 elsewhere. Closing back to 1 leaves arithmetic
+	 * whatever follows, so `((a) ; cat <<EOF` is read as the nested subshell it is.
+	 */
+	arith: number;
 	ret: number;
 	/** The discovered closing-delimiter position (-1 while undiscovered/unterminated). */
 	ret_a: number;
@@ -299,6 +312,7 @@ const create_bash_frame = (): BashFrame => ({
 	draining: false,
 	term: 0,
 	depth: 0,
+	arith: 0,
 	ret: R_ROOT,
 	ret_a: 0
 });
@@ -333,6 +347,7 @@ const mac_push_window = (
 	f.draining = false;
 	f.term = term;
 	f.depth = depth;
+	f.arith = ret === R_ARITH ? 2 : 0;
 	f.ret = ret;
 	f.ret_a = ret_a;
 	mac.sp = sp + 1;
@@ -448,10 +463,11 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 		// a closing line is checked for only at a real line start, so a mid-line
 		// resume finishes its line first
 		if (i === 0 || text.charCodeAt(i - 1) === 10) {
-			// `<<-` allows the close delimiter to be blank-indented; plain `<<`
-			// requires it at column 0. Either way the delimiter must be the whole
-			// (indent-stripped) line — no trailing content, blanks included.
-			const k = frame.hd_dash ? skip_blank(text, i, content_end) : i;
+			// `<<-` allows the close delimiter to be indented by tabs, not spaces;
+			// plain `<<` requires it at column 0. Either way the delimiter must be the
+			// whole (indent-stripped) line — no trailing content, blanks included.
+			let k = i;
+			if (frame.hd_dash) while (k < content_end && text.charCodeAt(k) === 9) k++;
 			if (text.startsWith(delim, k) && k + delim.length === content_end) {
 				frame.hd_delim_start = k;
 				frame.hd_delim_end = k + delim.length;
@@ -464,6 +480,13 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 			while (p < content_end) {
 				const d = text.indexOf('$', p);
 				if (d === -1 || d >= content_end) break;
+				// an odd run of backslashes before the `$` makes it literal
+				let b = d;
+				while (b > p && text.charCodeAt(b - 1) === 92) b--;
+				if (((d - b) & 1) === 1) {
+					p = d + 1;
+					continue;
+				}
 				if (text.charCodeAt(d + 1) === 40) return ~d; // `$(` — suspend
 				p = scan_dollar_var(l, d, to);
 				if (p > content_end) break; // a `${…}` spanned past this line
@@ -713,7 +736,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// numbers and file descriptors
 		if (is_digit(c)) {
 			const next = text.charCodeAt(i + 1);
-			if (next === 62 || next === 60) {
+			// a shift's left operand (`((1<<2))`). Before `>`, `>>`, or one `<` a digit stays a
+			// descriptor even in arithmetic, since `((cmd 4>&-) | …)` is a nested subshell
+			const shifted = frame.arith >= 2 && next === 60 && text.charCodeAt(i + 2) === 60;
+			if ((next === 62 || next === 60) && !shifted) {
 				// `\b\d(?=>>?|<)` — a single-digit file descriptor
 				l.leaf(T_FILE_DESCRIPTOR, i, i + 1);
 				i++;
@@ -765,7 +791,8 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					i += 3;
 					continue;
 				}
-				const consumed = lex_bash_heredoc_start(mac, frame, i, to);
+				// a shift in arithmetic, else a heredoc when a delimiter follows
+				const consumed = frame.arith >= 2 ? -1 : lex_bash_heredoc_start(mac, frame, i, to);
 				if (consumed === -2) {
 					// suspended mid-body at a substitution — the submode resume
 					// finishes the heredoc
@@ -776,7 +803,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					i = consumed;
 					continue;
 				}
-				l.leaf(T_OPERATOR, i, i + 2); // `<<` with no delimiter
+				l.leaf(T_OPERATOR, i, i + 2);
 				i += 2;
 				continue;
 			}
@@ -839,7 +866,12 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				frame.ret_a = i;
 				return true;
 			}
-			if (c === 40 && term !== 0) frame.depth++;
+			if (c === 40) {
+				if (term !== 0) frame.depth++;
+				if (frame.arith > 0 || text.charCodeAt(i + 1) === 40) frame.arith++;
+			} else if (c === 41 && frame.arith > 0 && --frame.arith === 1) {
+				frame.arith = 0;
+			}
 			l.leaf(T_PUNCTUATION, i, i + 1);
 			i++;
 			continue;
@@ -853,11 +885,97 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 	return true;
 };
 
+/** The `quote` state inside `$'…'` in a heredoc's delimiter word, where a backslash escapes. */
+const Q_ANSI_C = 36;
+
+/**
+ * Scans a heredoc's delimiter word from `i`, returning its exclusive end: the first
+ * blank, newline, or shell metacharacter outside quotes, or a line continuation. An
+ * unterminated quote stops at the end of the line.
+ */
+const scan_heredoc_delim = (text: string, i: number, to: number): number => {
+	let quote = 0;
+	let j = i;
+	while (j < to) {
+		const c = text.charCodeAt(j);
+		if (c === 10 || c === 13) break;
+		if (quote !== 0) {
+			if (c === (quote === Q_ANSI_C ? 39 : quote)) quote = 0;
+			else if (c === 92 && is_escaped_in_quote(text.charCodeAt(j + 1), quote)) j++;
+		} else if (c === 36 && text.charCodeAt(j + 1) === 39) {
+			quote = Q_ANSI_C;
+			j++;
+		} else if (c === 39 || c === 34) {
+			quote = c;
+		} else if (c === 92) {
+			const next = text.charCodeAt(j + 1);
+			if (next === 10 || next === 13) break; // a line continuation
+			j++;
+		} else if (
+			is_space(c) ||
+			c === 124 || // |
+			c === 38 || // &
+			c === 59 || // ;
+			c === 40 || // (
+			c === 41 || // )
+			c === 60 || // <
+			c === 62 // >
+		) {
+			break;
+		}
+		j++;
+	}
+	return j > to ? to : j;
+};
+
+/**
+ * Whether a backslash inside `quote` is removed before `c`: before `$`, a backtick, `"`, or a
+ * backslash in `"…"`, before `'` or a backslash in `$'…'`, and never in `'…'`.
+ */
+const is_escaped_in_quote = (c: number, quote: number): boolean =>
+	quote === 34
+		? c === 36 || c === 96 || c === 34 || c === 92
+		: quote === Q_ANSI_C && (c === 39 || c === 92);
+
+/**
+ * Removes the quoting from the delimiter word `[from, to)`, giving the line that closes
+ * the heredoc. The word equals its result exactly when nothing in it is quoted. The other
+ * escapes of `$'…'` (`\t`, `\x41`) are kept as written, where bash decodes them.
+ */
+const unquote_heredoc_delim = (text: string, from: number, to: number): string => {
+	let out = '';
+	let quote = 0;
+	let start = from; // of the run not yet copied
+	for (let j = from; j < to; j++) {
+		const c = text.charCodeAt(j);
+		const next = j + 1 < to ? text.charCodeAt(j + 1) : 0;
+		if (quote === 0 && c === 36 && next === 39) {
+			out += text.slice(start, j);
+			quote = Q_ANSI_C;
+			start = j + 2;
+			j++; // past the `'`
+			continue;
+		} else if (quote === 0 ? c === 39 || c === 34 : c === (quote === Q_ANSI_C ? 39 : quote)) {
+			quote = quote === 0 ? c : 0;
+		} else if (c === 92 && (quote === 0 || is_escaped_in_quote(next, quote))) {
+			out += text.slice(start, j);
+			start = j + 1;
+			j++; // the escaped char is copied as is
+			continue;
+		} else if (c !== 36 || quote !== 0 || next !== 34) {
+			continue; // an ordinary char. The `$` of `$"…"` is dropped
+		}
+		out += text.slice(start, j);
+		start = j + 1;
+	}
+	return out + text.slice(start, to);
+};
+
 /**
  * Handles a `<<`/`<<-` heredoc redirect at `i`. Emits the opening delimiter and
  * either consumes the heredoc inline (when it is the sole redirect at the end
  * of the line) or queues it on `frame.pending` for draining at the next
- * newline. Returns the new position, -1 when no delimiter follows (the caller
+ * newline. Returns the new position, -1 when no delimiter it reads follows (the caller
  * emits `<<` as an operator), or -2 when the inline body hit a substitution
  * and the window suspended mid-body (the caller returns `false`).
  */
@@ -873,21 +991,18 @@ const lex_bash_heredoc_start = (
 	const dash = text.charCodeAt(k) === 45;
 	if (dash) k++; // `<<-`
 	k = skip_blank(text, k, to);
-	let quote = 0;
-	if (text.charCodeAt(k) === 39 || text.charCodeAt(k) === 34) {
-		quote = text.charCodeAt(k);
-		k++;
-	}
-	const dstart = k;
-	while (k < to && is_ascii_word(text.charCodeAt(k))) k++;
-	if (k === dstart) return -1; // no delimiter word
-	const delim = text.slice(dstart, k);
-	let delim_token_end = k;
-	if (quote !== 0 && text.charCodeAt(k) === quote) delim_token_end = k + 1;
+	const c = text.charCodeAt(k);
+	const c1 = text.charCodeAt(k + 1);
+	// A comment, a substitution, or a `${…}` is refused from its first chars: a refusal
+	// after a long scan, repeated at each `<<` the scan passed over, is quadratic.
+	if (c === 35 || c === 96 || (c === 36 && (c1 === 40 || c1 === 123))) return -1;
+	const delim_token_end = scan_heredoc_delim(text, k, to);
+	const delim = unquote_heredoc_delim(text, k, delim_token_end);
+	if (delim === '') return -1; // no delimiter word, or an empty one (`<<''`)
 
 	const after = skip_blank(text, delim_token_end, to);
 	const contiguous = after >= to || text.charCodeAt(after) === 10;
-	const quoted = quote !== 0;
+	const quoted = delim.length !== delim_token_end - k; // any quoting stops expansion
 
 	// non-contiguous, or another heredoc already queued: defer the body so the
 	// queued order (first redirect → first body) is preserved
@@ -980,7 +1095,10 @@ const lex_bash = (l: Lexer): void => {
 	// let go of the lexer and its text before pooling: a heredoc delimiter is a
 	// slice of the text, which a long one keeps alive
 	mac.l = Lexer.shape_anchor;
-	for (const frame of mac.stack) frame.hd_delim = '';
+	for (const frame of mac.stack) {
+		frame.hd_delim = '';
+		frame.pending.length = 0; // a heredoc still queued at the end of the text
+	}
 	bash_machines.push(mac);
 };
 

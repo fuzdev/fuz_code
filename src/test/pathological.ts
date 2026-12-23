@@ -242,6 +242,14 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('cat <<EOF\nx $y $(z)\nEOF\n', size)
 	},
 	{
+		// each `<<` has a one-char delimiter, `'`. Read as plain `'…'`, the rest of the
+		// input is one delimiter word that ends at the `(`, and refusing it there would
+		// rescan it from every `<<`
+		name: 'bash_heredoc_delim_refused',
+		lang: 'sh',
+		generate: (size) => repeat_to_size("<<$'\\''", size) + "'("
+	},
+	{
 		// a cascade of unterminated ```md fences — each embeds the rest of the
 		// document as markdown, bounded by the embed depth cap
 		name: 'md_deep_self_embed',

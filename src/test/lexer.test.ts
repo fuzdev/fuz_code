@@ -113,6 +113,20 @@ describe('Lexer', () => {
 		assert.strictEqual(syntax_events_to_tokens(lexed).length, 1000);
 		assert.deepEqual(validate_syntax_events(lexed), []);
 	});
+
+	test('grows a buffer too short for one event', () => {
+		for (const length of [0, 1, 2]) {
+			const lexer = new Lexer(new Int32Array(length));
+			lexer.leaf(T_A, 0, 2);
+			lexer.open(T_B, 2);
+			lexer.close(4);
+			assert.deepEqual(
+				[...lexer.events.subarray(0, lexer.events_len)],
+				[T_A, 0, 2, -T_B, 2, 0, 4],
+				`length ${length}`
+			);
+		}
+	});
 });
 
 describe('lex_syntax', () => {

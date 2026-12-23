@@ -161,8 +161,7 @@ const scan_rust_block_comment = (text: string, from: number, end: number): numbe
 /**
  * Scans a char (or byte-char) literal from the `'` at `from`, whose content is
  * an escape or a single code point. Returns the index after the closing `'`, or
- * -1 when this isn't a char literal, or has a `\x7f`-style escape, which isn't
- * recognized.
+ * -1 when this isn't a char literal.
  */
 const scan_rust_char = (text: string, from: number, end: number): number => {
 	let i = from + 1;
@@ -170,7 +169,7 @@ const scan_rust_char = (text: string, from: number, end: number): number => {
 	const c = text.charCodeAt(i);
 	if (c === 39 || c === 10 || c === 13) return -1;
 	if (c === 92) {
-		// escape: \n \\ \' \0 \u{10FFFF}
+		// escape: \n \\ \' \0 \x7f \u{10FFFF}
 		const e = text.charCodeAt(i + 1);
 		if (e === 117 && text.charCodeAt(i + 2) === 123) {
 			// \u{hex}, up to 6 hex digits with optional `_` separators
@@ -179,6 +178,12 @@ const scan_rust_char = (text: string, from: number, end: number): number => {
 			while (j < limit && (is_hex_digit(text.charCodeAt(j)) || text.charCodeAt(j) === 95)) j++;
 			if (text.charCodeAt(j) !== 125) return -1;
 			i = j + 1;
+		} else if (
+			e === 120 &&
+			is_hex_digit(text.charCodeAt(i + 2)) &&
+			is_hex_digit(text.charCodeAt(i + 3))
+		) {
+			i += 4; // \xNN
 		} else {
 			i += 2;
 		}
@@ -603,6 +608,12 @@ const lex_rust = (l: Lexer): void => {
 			} else {
 				l.leaf(T_PUNCTUATION, i, i + 1);
 				i++;
+				// a tuple index is digits alone, so `x.0.1` is two of them and not `0.1`
+				if (i < end && is_digit(text.charCodeAt(i))) {
+					const index_end = scan_rust_digits(text, i, end, 10);
+					l.leaf(T_NUMBER, i, index_end);
+					i = index_end;
+				}
 			}
 			continue;
 		}
