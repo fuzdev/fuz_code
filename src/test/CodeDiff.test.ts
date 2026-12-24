@@ -10,8 +10,7 @@ import {
 	render_diff_unified_html
 } from '#lib/diff_html.ts';
 
-// server rendering only: the repo has no DOM test environment, so the
-// highlight effect is covered through `apply_diff_highlight`'s own tests
+// server rendering only: the `CodeDiff*.dom.svelte.test.ts` files mount the component
 describe('CodeDiff server render', () => {
 	const A = 'const a = 1;\nconst b = 2;\n';
 	const B = 'const a = 1;\nconst b = 20;\n';

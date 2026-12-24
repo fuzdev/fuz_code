@@ -150,7 +150,7 @@ describe('generated diff fixtures match runtime', async () => {
 				for (const path of [html_path, split_path, txt_path]) {
 					assert.ok(
 						existsSync(path),
-						`Fixture file missing: ${path}. Run 'gro src/test/fixtures/update' to generate.`
+						`Fixture file missing: ${path}. Run 'gro task src/test/fixtures/update.task.ts' to generate.`
 					);
 				}
 			});
