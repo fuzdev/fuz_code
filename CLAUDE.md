@@ -13,8 +13,7 @@ modules built on the
 [CSS Custom Highlight API](#experimental-css-custom-highlight-api) are
 experimental.
 
-Conventions and the standing rules on versions, dependencies, publishing and
-pushing are in the [fuz-stack skill](https://docs.fuz.dev/skills/fuz-stack).
+Conventions and standing rules: the [fuz-stack skill](https://docs.fuz.dev/skills/fuz-stack).
 
 ```bash
 gro check # typecheck, test, gen check, format check (run before committing)
