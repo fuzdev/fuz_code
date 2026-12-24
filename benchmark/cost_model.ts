@@ -798,6 +798,12 @@ const format_samples = (r: LangResult, reference: Reference | null): string => {
 	);
 };
 
+/**
+ * Formats a language's budget. What the priced share leaves out is the tokens no
+ * construct covers (listed under the table), whitespace, plain text other than the
+ * identifiers an `ident` construct prices, and what a repeated unit can't show:
+ * context and lookahead.
+ */
 const format_budget = (r: LangResult): string => {
 	const predicted = r.budget.reduce((sum, b) => sum + b.predicted_ns, 0);
 	const covered = new Set(r.budget.flatMap((b) => b.covers));

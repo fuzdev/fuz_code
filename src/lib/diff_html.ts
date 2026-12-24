@@ -875,9 +875,11 @@ const to_prefix_lines = (prefix: string): string =>
 
 /**
  * A run of hunks with no lines missing between them: rows `[start, end)` of
- * the source, lexed together as one snippet per side. `a_base` and `b_base` are
- * how many lines of each side come before it. Its model, numbered from 1 within
- * the snippets, is built on first use.
+ * the source, lexed together as one snippet per side. Blocks are lexed apart, and
+ * not joined into one text per side, so that a construct left open in one doesn't
+ * spill into the next, unless the language's `snippet_prefix` carries it there.
+ * `a_base` and `b_base` are how many lines of each side come before it. Its model,
+ * numbered from 1 within the snippets, is built on first use.
  */
 interface DiffPatchBlock {
 	start: number;
