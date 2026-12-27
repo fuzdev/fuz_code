@@ -239,10 +239,7 @@ the string is inside the clock.
 
 `npm run benchmark:cost -- [<lang>] [--corpus <dir>]` is the tool for
 iterating on a lexer: a full run takes seconds, one language a second or two.
-The internal benchmark above is the regression gate, and cross-library numbers
-come from the separate
-[syntax-highlighter-bench](https://github.com/ryanatkn/syntax-highlighter-bench)
-repo ([site](https://syntax-highlighter-bench.ryanatkn.com/)).
+The internal benchmark above is the regression gate.
 
 The cost model times each lexer beside a floor lexer, which knows no grammar
 (`benchmark/floor_lexer.ts`), so the difference is what the grammar costs. The
@@ -262,11 +259,12 @@ So a cost is read within a run and against that run's own baseline.
 The cost model's scripts run `node` directly, not `gro run`: the entry point
 starts its own timing processes with fixed V8 flags.
 
-Comparisons with other libraries (Prism, Shiki, Twinkleplop) live in
-syntax-highlighter-bench, which times each library in its own process on a
-neutral corpus. Its results back the speed claims in the README and on the
-benchmark docs page, whose figures are copied from a bench run along with
-that run's versions, date, and machine.
+Comparisons with other libraries (Prism, Shiki, Twinkleplop) live in the separate
+[syntax-highlighter-bench](https://github.com/ryanatkn/syntax-highlighter-bench)
+repo ([site](https://syntax-highlighter-bench.ryanatkn.com/)), which times each
+library in its own process on a neutral corpus. Its results back the speed
+claims in the README and on the benchmark docs page, whose figures are copied
+from a bench run along with that run's versions, date, and machine.
 
 The internal benchmark's result files:
 
