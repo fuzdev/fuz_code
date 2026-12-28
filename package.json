@@ -42,7 +42,7 @@
     "@fuzdev/fuz_css": ">=0.89.0",
     "@fuzdev/fuz_util": ">=0.89.0",
     "esm-env": "^1",
-    "svelte": "^5"
+    "svelte": "^5.63.0"
   },
   "peerDependenciesMeta": {
     "@fuzdev/fuz_css": {
@@ -78,7 +78,7 @@
     "eslint-plugin-svelte": "^3.13.1",
     "esm-env": "^1.2.2",
     "jsdom": "^29.1.1",
-    "svelte": "^5.58.0",
+    "svelte": "^5.63.0",
     "svelte-check": "^4.7.8",
     "svelte-docinfo": "^0.24.0",
     "svelte2tsx": "^0.7.63",
