@@ -19,7 +19,7 @@ import {
 } from './lexer.ts';
 
 /**
- * TypeScript/JavaScript lexer.
+ * TypeScript/JS lexer.
  *
  * A `/` is a regex literal or division by the tokens before it. After a `)` it is
  * always division, even in `if (a) /b/.test(c)`.
