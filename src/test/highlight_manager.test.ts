@@ -46,6 +46,21 @@ const build_lexed = (text: string, specs: Array<TokenSpec>): LexedSyntax => {
 	return { text, events: Int32Array.from(events), events_len: events.length, types };
 };
 
+/** Priorities can crash WebKit, so the order of the registry has to stand in for them. */
+const assert_registered_in_order = (): void => {
+	const priorities: Array<number> = [];
+	for (const [name, highlight] of CSS.highlights) {
+		assert.equal(highlight.priority, 0, name);
+		const priority = highlight_priorities[name as HighlightTokenName];
+		if (priority !== undefined) priorities.push(priority);
+	}
+	assert.lengthOf(priorities, Object.keys(highlight_priorities).length);
+	assert.deepEqual(
+		priorities,
+		priorities.toSorted((a, b) => a - b)
+	);
+};
+
 let saved_globals: SavedGlobals;
 
 beforeEach(() => {
@@ -352,7 +367,7 @@ describe('range creation', () => {
 		assert.ok(CSS.highlights.has('token_mytype'));
 	});
 
-	test('sets highlight priority from highlight_priorities', () => {
+	test('registers the names of the theme in the order of highlight_priorities', () => {
 		const manager = new HighlightManager();
 		const element = create_code_element('const');
 		manager.highlight_from_lexed(
@@ -360,7 +375,45 @@ describe('range creation', () => {
 			build_lexed('const', [{ type: 'keyword', start: 0, end: 5 }])
 		);
 
-		assert.equal(CSS.highlights.get('token_keyword')!.priority, highlight_priorities.token_keyword);
+		assert_registered_in_order();
+	});
+
+	test('keeps the order as names are first used, emptied, and used again', () => {
+		const manager1 = new HighlightManager();
+		const manager2 = new HighlightManager();
+		const element = create_code_element('const');
+		const highlight = (manager: HighlightManager, type: string): void =>
+			manager.highlight_from_lexed(element, build_lexed('const', [{ type, start: 0, end: 5 }]));
+
+		highlight(manager1, 'custom');
+		highlight(manager1, 'keyword');
+		highlight(manager2, 'tag');
+		manager1.destroy();
+		highlight(manager2, 'string');
+		highlight(manager1, 'keyword');
+
+		assert_registered_in_order();
+		// a name that isn't the theme's is under them, even one that's new
+		highlight(manager2, 'custom2');
+		assert_registered_in_order();
+		assert.deepEqual([...CSS.highlights.keys()].slice(0, 2), ['token_custom', 'token_custom2']);
+	});
+
+	test('restores the order and keeps the ranges when something else removes a highlight', () => {
+		const manager1 = new HighlightManager();
+		const manager2 = new HighlightManager();
+		const lexed = build_lexed('const', [{ type: 'keyword', start: 0, end: 5 }]);
+		manager1.highlight_from_lexed(create_code_element('const'), lexed);
+
+		CSS.highlights.delete('token_tag');
+		manager2.highlight_from_lexed(create_code_element('const'), lexed);
+		assert_registered_in_order();
+		assert.equal(CSS.highlights.get('token_keyword')!.size, 2);
+
+		CSS.highlights.clear();
+		manager2.highlight_from_lexed(create_code_element('const'), lexed);
+		assert_registered_in_order();
+		assert.equal(CSS.highlights.get('token_keyword')!.size, 1);
 	});
 
 	test('a styled token has no lower a priority than the ones it can be inside', () => {
@@ -463,7 +516,7 @@ describe('lifecycle management', () => {
 		assert.ok(CSS.highlights.has('token_keyword'));
 
 		manager.clear_element_ranges();
-		assert.equal(CSS.highlights.has('token_keyword'), false);
+		assert.equal(CSS.highlights.get('token_keyword')!.size, 0);
 	});
 
 	test('clear_element_ranges only removes own ranges from shared highlights', () => {
@@ -491,13 +544,14 @@ describe('lifecycle management', () => {
 		assert.equal(manager.element_ranges.size, 0);
 	});
 
-	test('clear_element_ranges deletes the highlight when the last range is removed', () => {
+	test('clear_element_ranges leaves the emptied highlights registered', () => {
 		const manager = new HighlightManager();
 		manager.highlight_from_lexed(create_code_element('const'), const_lexed());
 		assert.ok(CSS.highlights.has('token_keyword'));
 
 		manager.clear_element_ranges();
-		assert.equal(CSS.highlights.size, 0);
+		assert_registered_in_order();
+		for (const highlight of CSS.highlights.values()) assert.equal(highlight.size, 0);
 	});
 
 	test('clear_element_ranges can be called multiple times safely', () => {
@@ -514,7 +568,7 @@ describe('lifecycle management', () => {
 
 		manager.destroy();
 		assert.equal(manager.element_ranges.size, 0);
-		assert.equal(CSS.highlights.size, 0);
+		assert.equal(CSS.highlights.get('token_keyword')!.size, 0);
 	});
 
 	test('highlight_from_lexed clears previous highlights', () => {

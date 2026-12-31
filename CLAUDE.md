@@ -129,7 +129,9 @@ the old output until `gro build`. The samples page renders at runtime from
 - `highlight_priorities.gen.ts` → `highlight_priorities.ts` - the
   `HighlightTokenName` type and per-token priorities, from the
   `::highlight(…)` rules in `theme_highlight.css`: rule order, above the containers
-  its `CONTAINERS` lists. Add a token that is styled and can hold other styled ones there
+  its `CONTAINERS` lists. Add a token that is styled and can hold other styled ones there.
+  `HighlightManager` registers the highlights in this order and sets no `priority`,
+  since different ones can crash WebKit
 - `src/routes/samples/all.gen.ts` → `all.ts` - the fixture samples as
   `CodeSample` records for the docs site and internal benchmark
 

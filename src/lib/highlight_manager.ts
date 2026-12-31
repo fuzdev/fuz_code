@@ -63,11 +63,43 @@ const highlight_names_of = (info: TokenTypeInfo): Array<string> => {
 	return names;
 };
 
+/** The names that `theme_highlight.css` styles, lowest priority first. */
+const theme_highlight_names: ReadonlyArray<string> = Object.entries(highlight_priorities)
+	.sort((a, b) => a[1]! - b[1]!)
+	.map(([name]) => name);
+
+/**
+ * Registers a highlight for each of `names` and of the theme's, those last and in the order of
+ * `highlight_priorities`. Of the ranges over a char, the one whose highlight was registered last
+ * colors it, since each has the same `priority`. Different ones crash WebKit when they aren't
+ * registered in ascending order (seen in 26.5).
+ *
+ * The theme's are registered together and stay when empty, because one registered later would
+ * go over the rest. They move to the end of the registry again when one of `names` is new, or
+ * when something else removed one of them.
+ */
+const register_highlights = (names: Iterable<string>): void => {
+	const { highlights } = CSS;
+	let ordered = theme_highlight_names.every((name) => highlights.has(name));
+	for (const name of names) {
+		if (highlights.has(name)) continue;
+		highlights.set(name, new Highlight());
+		ordered = false;
+	}
+	if (ordered) return;
+	for (const name of theme_highlight_names) {
+		const highlight = highlights.get(name) ?? new Highlight();
+		highlights.delete(name); // setting a name that's there keeps its place
+		highlights.set(name, highlight);
+	}
+};
+
 /**
  * Highlights the text of one element with CSS Custom Highlight API ranges, which
  * `theme_highlight.css` styles. Managers share the global `CSS.highlights`
  * registry, and each removes only the ranges it added. Call `destroy` when the
- * element goes away, or its ranges stay in the registry.
+ * element goes away, or its ranges stay in the registry. The highlights themselves
+ * stay, empty. The ranges of a token type that the theme doesn't name go under the theme's.
  *
  * Experimental: use `Code` in production.
  *
@@ -141,6 +173,7 @@ export class HighlightManager {
 	#apply(text_node: Node, lexed: LexedSyntax): void {
 		const ranges_by_name: Map<string, Array<AbstractRange>> = new Map();
 		this.#collect_ranges(lexed, text_node, ranges_by_name);
+		register_highlights(ranges_by_name.keys());
 
 		// TODO: cross-instance coupling -- all managers share one global `Highlight`
 		// per token type, so re-highlighting one element (e.g. a textarea on every
@@ -153,21 +186,14 @@ export class HighlightManager {
 		for (const [name, ranges] of ranges_by_name) {
 			this.element_ranges.set(name, ranges);
 
-			let highlight = CSS.highlights.get(name);
-			if (!highlight) {
-				highlight = new Highlight();
-				// higher wins: the place of the token's first rule in `theme_highlight.css`
-				highlight.priority = highlight_priorities[name as keyof typeof highlight_priorities] ?? 0;
-				CSS.highlights.set(name, highlight);
-			}
-
+			const highlight = CSS.highlights.get(name)!;
 			for (const range of ranges) {
 				highlight.add(range);
 			}
 		}
 	}
 
-	/** Removes this manager's ranges, and each shared highlight that leaves empty. */
+	/** Removes this manager's ranges from the shared highlights. */
 	clear_element_ranges(): void {
 		for (const [name, ranges] of this.element_ranges) {
 			const highlight = CSS.highlights.get(name);
@@ -175,10 +201,6 @@ export class HighlightManager {
 
 			for (const range of ranges) {
 				highlight.delete(range);
-			}
-
-			if (highlight.size === 0) {
-				CSS.highlights.delete(name);
 			}
 		}
 
