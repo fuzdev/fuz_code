@@ -20,7 +20,6 @@
 }
 
 .token_comment,
-.token_char,
 .token_inserted,
 .token_blockquote,
 .token_blockquote_punctuation {
@@ -36,6 +35,7 @@
 .token_attr_value,
 .token_attr_quote,
 .token_string,
+.token_char,
 .token_template_punctuation,
 .token_inline_code,
 .token_code_punctuation {

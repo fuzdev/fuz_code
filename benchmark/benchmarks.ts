@@ -285,8 +285,6 @@ export const run_and_print_benchmark = async (filter?: string): Promise<void> =>
 	console.log(format_section(results, collect_output_metrics(filter)));
 
 	await print_baseline_comparison(results);
-
-	console.log('\n✅ All samples validated successfully');
 };
 
 // Sentinels around the auto-managed Node-bench region in `benchmark/results.md`.
@@ -363,6 +361,4 @@ export const run_and_save_benchmark = async (
 	console.log('  (browser-bench section preserved — paste updates manually if needed)');
 
 	await save_baseline(results);
-
-	console.log('\n✅ All samples validated successfully');
 };

@@ -17,7 +17,6 @@ export type HighlightTokenName =
 	| 'token_heading_punctuation'
 	| 'token_tag_punctuation'
 	| 'token_comment'
-	| 'token_char'
 	| 'token_inserted'
 	| 'token_blockquote'
 	| 'token_blockquote_punctuation'
@@ -27,6 +26,7 @@ export type HighlightTokenName =
 	| 'token_attr_value'
 	| 'token_attr_quote'
 	| 'token_string'
+	| 'token_char'
 	| 'token_template_punctuation'
 	| 'token_inline_code'
 	| 'token_code_punctuation'
@@ -70,7 +70,6 @@ export const highlight_priorities: Record<HighlightTokenName, number | undefined
 	token_heading_punctuation: 11,
 	token_tag_punctuation: 11,
 	token_comment: 12,
-	token_char: 12,
 	token_inserted: 12,
 	token_blockquote: 1,
 	token_blockquote_punctuation: 12,
@@ -80,6 +79,7 @@ export const highlight_priorities: Record<HighlightTokenName, number | undefined
 	token_attr_value: 6,
 	token_attr_quote: 14,
 	token_string: 8,
+	token_char: 14,
 	token_template_punctuation: 14,
 	token_inline_code: 14,
 	token_code_punctuation: 14,

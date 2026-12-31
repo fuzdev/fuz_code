@@ -2,6 +2,7 @@
 	// colors the ranges, beside the layout's theme.css
 	import '#lib/theme_highlight.css';
 
+	import { onMount } from 'svelte';
 	import { tome_get_by_slug } from '@fuzdev/fuz_ui/tome.ts';
 	import TomeContent from '@fuzdev/fuz_ui/TomeContent.svelte';
 	import DeclarationLink from '@fuzdev/fuz_ui/DeclarationLink.svelte';
@@ -15,7 +16,11 @@
 	const TOME_SLUG = 'textarea';
 	const tome = tome_get_by_slug(TOME_SLUG);
 
-	const supported = supports_css_highlight_api();
+	// a server render can't tell, so the warning waits for the browser
+	let supported = $state(true);
+	onMount(() => {
+		supported = supports_css_highlight_api();
+	});
 
 	let lang: SampleLang = $state('ts');
 

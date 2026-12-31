@@ -29,7 +29,6 @@ selector list.
 }
 
 ::highlight(token_comment),
-::highlight(token_char),
 ::highlight(token_inserted),
 ::highlight(token_blockquote),
 ::highlight(token_blockquote_punctuation) {
@@ -45,6 +44,7 @@ selector list.
 ::highlight(token_attr_value),
 ::highlight(token_attr_quote),
 ::highlight(token_string),
+::highlight(token_char),
 ::highlight(token_template_punctuation),
 ::highlight(token_inline_code),
 ::highlight(token_code_punctuation) {
