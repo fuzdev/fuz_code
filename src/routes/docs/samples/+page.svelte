@@ -1,5 +1,5 @@
 <script lang="ts">
-	// the Highlight API rules live in theme_highlight.css (not theme.css)
+	// colors the ranges, beside the layout's theme.css
 	import '#lib/theme_highlight.css';
 
 	import { page } from '$app/state';
@@ -118,7 +118,7 @@
 						</a>, which has limited browser support and can't apply layout-affecting styles like
 						font weight
 						(<a href="https://github.com/w3c/csswg-drafts/issues/8355">csswg-drafts#8355</a>). It
-						requires <code>theme_highlight.css</code> instead of <code>theme.css</code>.
+						requires <code>theme_highlight.css</code> beside <code>theme.css</code>.
 					</p>
 				</aside>
 			{/if}

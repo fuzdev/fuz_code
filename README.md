@@ -200,11 +200,12 @@ is recommended for most use cases.
 <CodeHighlight content={code} mode="ranges" />
 ```
 
-Both components need `theme_highlight.css`:
+Both components need `theme_highlight.css`, and `CodeHighlight` needs `theme.css` too:
 
 ```ts
-// instead of theme.css, import theme_highlight.css in +layout.svelte:
-import '@fuzdev/fuz_code/theme_highlight.css';
+// in +layout.svelte:
+import '@fuzdev/fuz_code/theme.css'; // the HTML, where the API is missing
+import '@fuzdev/fuz_code/theme_highlight.css'; // the ranges
 ```
 
 Experimental modules:
@@ -217,7 +218,7 @@ Experimental modules:
   manages browser [`Highlight`](https://developer.mozilla.org/en-US/docs/Web/API/Highlight)
   and [`Range`](https://developer.mozilla.org/en-US/docs/Web/API/Range) APIs
 - [@fuzdev/fuz_code/theme_highlight.css](src/lib/theme_highlight.css) -
-  theme with `::highlight()` pseudo-elements for CSS Custom Highlight API
+  the theme's colors for the CSS Custom Highlight API, imported beside `theme.css`
 
 ## Contributing
 

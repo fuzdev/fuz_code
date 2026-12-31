@@ -4,8 +4,8 @@ Renders source code in a `<code>` element, styled with the
 [CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API),
 which colors ranges of one text node. Where the API is missing, it renders HTML like `Code`.
 
-Import `theme_highlight.css` instead of `theme.css`, and without fuz_css also
-`theme_variables.css`. It styles both forms, but the API can't apply its bold and italic.
+Import `theme.css`, which styles the HTML, and `theme_highlight.css`, which colors the
+ranges, and without fuz_css also `theme_variables.css`. The API can't apply bold and italic.
 Remaining props go on the `<code>`.
 
 Experimental: use `Code` in production.

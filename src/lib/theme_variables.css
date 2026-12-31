@@ -1,7 +1,7 @@
 /*
 
 CSS variables for the fuz_code themes when not using fuz_css.
-Import this alongside theme.css or theme_highlight.css. The dark values apply
+Import this alongside theme.css. The dark values apply
 only where the page's `color-scheme` allows dark, as fuz_css's does
 (`:root { color-scheme: light dark; }`).
 
@@ -17,22 +17,22 @@ TODO: hand-snapshotted from fuz_css's evaluators, regenerate when fuz_css's pale
 */
 
 :root {
-	--text_50: light-dark(#8e8075, #8b7c71);
-	--text_60: light-dark(#74675c, #a29388);
-	--palette_a_60: light-dark(#3b6793, #6ca5df);
-	--palette_b_60: light-dark(#437143, #77b176);
-	--palette_c_60: light-dark(#8f5047, #da877a);
-	--palette_d_60: light-dark(#685990, #a693da);
-	--palette_e_60: light-dark(#716421, #b1a14f);
-	--palette_f_60: light-dark(#785e48, #bc987c);
-	--palette_g_60: light-dark(#8b4e64, #d584a0);
-	--palette_h_60: light-dark(#8d523c, #d88a6d);
-	--palette_i_60: light-dark(#00717f, #3eb2c4);
-	--palette_j_60: light-dark(#117466, #46b5a3);
-	--positive_05: light-dark(#e9f5e8, #142114);
-	--positive_20: light-dark(#b4d9b3, #2d4e2d);
-	--negative_05: light-dark(#ffece9, #2b1714);
+	--text_50: light-dark(#706258, #948579);
+	--text_60: light-dark(#5a4d44, #aa9b90);
+	--palette_a_60: light-dark(#375f87, #6ca5df);
+	--palette_b_60: light-dark(#3e673e, #77b176);
+	--palette_c_60: light-dark(#834941, #da877a);
+	--palette_d_60: light-dark(#605284, #a693da);
+	--palette_e_60: light-dark(#685c20, #b1a14f);
+	--palette_f_60: light-dark(#6f5643, #bc987c);
+	--palette_g_60: light-dark(#80485b, #d584a0);
+	--palette_h_60: light-dark(#824c37, #d88a6d);
+	--palette_i_60: light-dark(#076875, #3eb2c4);
+	--palette_j_60: light-dark(#146a5d, #46b5a3);
+	--positive_05: light-dark(#e9f5e9, #142114);
+	--positive_20: light-dark(#b4d9b3, #2e4e2e);
+	--negative_05: light-dark(#feece9, #2b1714);
 	--negative_20: light-dark(#f5beb5, #643630);
 	/* the accent intent shares palette a's hue and ramp */
-	--accent_50: light-dark(#4c82b9, #548eca);
+	--accent_50: light-dark(#4d82b8, #558ec9);
 }

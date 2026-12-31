@@ -1,5 +1,5 @@
 <script lang="ts">
-	// the Highlight API rules live in theme_highlight.css (not theme.css)
+	// colors the ranges, beside the layout's theme.css
 	import '#lib/theme_highlight.css';
 
 	import { tome_get_by_slug } from '@fuzdev/fuz_ui/tome.ts';

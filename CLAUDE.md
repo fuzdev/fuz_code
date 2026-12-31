@@ -304,9 +304,9 @@ The syntax themes reference fuz_css's palette at the `60` stop, the text-safe on
 that holds AA contrast on the page in light themes as well as dark, where
 `50` falls short (`--palette_c_60` is unused).
 
-`theme.css` and `theme_highlight.css` hold the same rules, and
-`theme_highlight.css` adds `::highlight()` selectors to them, so a change to one
-file goes in both. No test compares them.
+`theme.css` styles the HTML and `theme_highlight.css` the Highlight API's ranges, with
+the same rules, so a change to one file goes in both. A test compares them. They stay
+apart because a browser without the API drops a rule that lists a `::highlight()`.
 
 `theme_variables.css`, the fallback for consumers without fuz_css, declares these
 variables, and the other color stops `theme_diff.css` reads, as sRGB snapshots of

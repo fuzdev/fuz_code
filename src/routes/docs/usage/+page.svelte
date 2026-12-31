@@ -239,7 +239,7 @@ const html = styler.stylize('<div class="example">hello</div>', 'html');`}
 		<p>
 			fuz_code also has experimental support for the CSS Custom Highlight API with
 			<DeclarationLink name="CodeHighlight" /> and <DeclarationLink name="CodeTextarea" />, an
-			editable input. Import <code>theme_highlight.css</code> instead of <code>theme.css</code> for
+			editable input. Import <code>theme_highlight.css</code> beside <code>theme.css</code> for
 			them. See <TomeLink slug="samples" /> and <TomeLink slug="textarea" />.
 		</p>
 	</TomeSection>
