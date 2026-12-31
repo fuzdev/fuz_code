@@ -188,3 +188,12 @@ hex=<span class="token_number">0xFF</span>
 octal=<span class="token_number">077</span>
 binary=<span class="token_number">2#1010</span>
 decimal=<span class="token_number">42</span>
+
+<span class="token_comment"># Command names used as words</span>
+npm run test -- --if done
+./test.sh run-test time
+A=<span class="token_number">1</span> B=test <span class="token_builtin">cd</span> /tmp
+<span class="token_keyword">case</span> <span class="token_string">"<span class="token_variable">$1</span>"</span> <span class="token_keyword">in</span>
+	test <span class="token_operator">|</span> build<span class="token_punctuation">)</span> <span class="token_builtin">test</span> -d <span class="token_string">"<span class="token_variable">$1</span>"</span> <span class="token_operator">;;</span>
+<span class="token_keyword">esac</span>
+args=<span class="token_punctuation">(</span>test done<span class="token_punctuation">)</span>

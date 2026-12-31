@@ -1024,6 +1024,15 @@ hex=0xFF
 octal=077
 binary=2#1010
 decimal=42
+
+# Command names used as words
+npm run test -- --if done
+./test.sh run-test time
+A=1 B=test cd /tmp
+case "$1" in
+	test | build) test -d "$1" ;;
+esac
+args=(test done)
 `
 	}
 };

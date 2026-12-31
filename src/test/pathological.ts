@@ -446,5 +446,11 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'md_escaped_backticks',
 		lang: 'md',
 		generate: (size) => repeat_to_size('\\\\\\`', size)
+	},
+	{
+		// a `for` per line, whose name each `in` looks back for
+		name: 'bash_for_in_names',
+		lang: 'sh',
+		generate: (size) => repeat_to_size('for in \\in in case do in\n', size)
 	}
 ];

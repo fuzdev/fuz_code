@@ -1,16 +1,16 @@
 === STATS ===
-Sample length: 2749 characters
-Total tokens: 344
+Sample length: 2915 characters
+Total tokens: 360
 
 Token types (15 unique):
-  punctuation: 64
-  builtin: 58
-  keyword: 45
-  string: 41
-  operator: 32
-  variable: 31
-  comment: 26
-  number: 23
+  punctuation: 67
+  builtin: 60
+  keyword: 48
+  string: 43
+  operator: 34
+  variable: 33
+  comment: 27
+  number: 24
   command_substitution: 6
   heredoc_delimiter: 6
   boolean: 3
@@ -364,3 +364,19 @@ Token types (15 unique):
 2720-2723  number                    077
 2731-2737  number                    2#1010
 2746-2748  number                    42
+2750-2779  comment                   # Command names used as words
+2832-2833  number                    1
+2841-2843  builtin                   cd
+2849-2853  keyword                   case
+2854-2858  string                    "$1"
+2855-2857  variable                  $1
+2859-2861  keyword                   in
+2868-2869  operator                  |
+2875-2876  punctuation               )
+2877-2881  builtin                   test
+2885-2889  string                    "$1"
+2886-2888  variable                  $1
+2890-2892  operator                  ;;
+2893-2897  keyword                   esac
+2903-2904  punctuation               (
+2913-2914  punctuation               )

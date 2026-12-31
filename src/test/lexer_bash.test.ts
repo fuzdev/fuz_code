@@ -24,6 +24,99 @@ describe('lexer_bash words', () => {
 		]);
 	});
 
+	test('keywords and builtins are only where a command can start', () => {
+		const types = ['keyword', 'builtin'];
+		const words = (text: string): string =>
+			picked(text, types)
+				.map(([, t]) => t)
+				.join(' ');
+		for (const [text, expected] of [
+			['cargo test', ''],
+			['npm run test -- --if done', ''],
+			['echo read the docs for time', 'echo'],
+			['sudo apt install in', ''],
+			['test -f a && test b || test c; test d & test e | test f', 'test test test test test test'],
+			['a\ntest', 'test'],
+			['a $(test b) test', 'test'],
+			['a `test b` test', 'test'],
+			['diff <(cd a) >(cd b) cd', 'cd cd'],
+			['! test a', 'test'],
+			['time cd a', 'time cd'],
+			// a prompt, as in the docs' fences
+			['$ cd a\n$ npm test', 'cd'],
+			// a leading assignment
+			['A=1 B+=cd cd a', 'cd'],
+			['A="$x" cd test', 'cd'],
+			['A=$(pwd) cd test', 'pwd cd'],
+			['a=test', ''],
+			// a redirect holds no command
+			['a >& test', ''],
+			['a >| test', ''],
+			['a &> test', ''],
+			['a 2>&1 | cd', 'cd']
+		] as const) {
+			assert.strictEqual(words(text), expected, text);
+		}
+	});
+
+	test('the parts of a compound command', () => {
+		const types = ['keyword', 'builtin'];
+		const words = (text: string): string =>
+			picked(text, types)
+				.map(([, t]) => t)
+				.join(' ');
+		for (const [text, expected] of [
+			['for in in in do done; do cd a; done', 'for in do cd done'],
+			['for x do cd; done', 'for do cd done'],
+			['for x\nin test\ndo cd\ndone', 'for in do cd done'],
+			['for ((i = 0; time < 1; i++)) do cd; done', 'for do cd done'],
+			['select x in cd; do break; done', 'select in do break done'],
+			['if (cd a) then cd b; fi', 'if cd then cd fi'],
+			['if [[ a && cd || test ]] then cd; fi', 'if then cd fi'],
+			['if [ a ]; then { cd a; } else cd b; fi', 'if then cd else cd fi'],
+			['{ cd a; } && cd b', 'cd cd'],
+			['a {cd,test} \\{ cd', ''],
+			['f() { cd a; }', 'cd'],
+			['function cd { cd a; }', 'function cd'],
+			// the pattern of a case is text
+			['case $1 in test) cd a ;; cd | "b" | -c) test b ;; esac', 'case in cd test esac'],
+			['case in in\n(test) cd ;;&\n  done) cd ;&\nesac; cd', 'case in cd cd esac cd'],
+			['case a in\n@(cd|test)) cd ;;\nesac', 'case in cd esac'],
+			// and so are the words of an array
+			['a=(test cd\ndone if) cd b', 'cd'],
+			['declare -a a=(test\ncd) cd', 'declare'],
+			// a regex can hold operators
+			['[[ $a =~ ^(cd|test)$ ]] && cd', 'cd'],
+			['(( time * wait )) && cd', 'cd']
+		] as const) {
+			assert.strictEqual(words(text), expected, text);
+		}
+		assert.deepEqual(picked('function cd { a; }', ['function']), [['function', 'cd']]);
+	});
+
+	test('keywords, builtins, and booleans are whole words', () => {
+		const types = ['keyword', 'builtin', 'boolean'];
+		for (const text of [
+			'run-test',
+			'test.sh',
+			'./test',
+			'/usr/bin/test a',
+			'test/run',
+			'if-exists',
+			'cd$x',
+			'done"a"',
+			'test:cross',
+			'a-true',
+			'echo.x true.x',
+			'is:true'
+		]) {
+			assert.deepEqual(picked(text, types), [], text);
+		}
+		for (const text of ['a=true', '--a=true', 'a true', '[ $a = true ]', 'true']) {
+			assert.deepEqual(picked(text, types), [['boolean', 'true']], text);
+		}
+	});
+
 	test('word boundaries — local_var is not the local keyword', () => {
 		assert.deepEqual(picked('local_var=1', ['keyword']), []);
 		assert.deepEqual(picked('local x=1', ['keyword']), [['keyword', 'local']]);
@@ -146,7 +239,7 @@ describe('lexer_bash variables and expansions', () => {
 			}
 			// a word after a separator is one again
 			assert.deepEqual(
-				picked(`${prefix} done;${prefix}\ndone 2>f`, types),
+				picked(`${prefix};done;${prefix}\ndone 2>f`, types),
 				[
 					['keyword', 'done'],
 					['keyword', 'done'],
@@ -156,7 +249,7 @@ describe('lexer_bash variables and expansions', () => {
 			);
 		}
 		// a line continuation, an opened substitution, and a closed heredoc join nothing
-		assert.deepEqual(picked('a \\\ndone', types), [['keyword', 'done']]);
+		assert.deepEqual(picked('a; \\\ndone', types), [['keyword', 'done']]);
 		assert.deepEqual(picked('$(true)', types), [['boolean', 'true']]);
 		assert.deepEqual(picked('cat <<A <<B\n$(x)\nA\n$(x)\nB\ndone', types), [['keyword', 'done']]);
 		// nor does an expansion of the text lexed before, whose frame is reused
@@ -167,7 +260,7 @@ describe('lexer_bash variables and expansions', () => {
 	});
 
 	test('a `#` after an escaped blank starts no comment', () => {
-		assert.deepEqual(picked('echo a\\ #b done', ['comment', 'keyword']), [['keyword', 'done']]);
+		assert.deepEqual(picked('echo a\\ #b; done', ['comment', 'keyword']), [['keyword', 'done']]);
 		assert.deepEqual(picked('echo a\\  #b done', ['comment', 'keyword']), [['comment', '#b done']]);
 	});
 
@@ -185,7 +278,7 @@ describe('lexer_bash variables and expansions', () => {
 				}
 			}
 			// after a blank, an operator, or an opener, the next line starts a word
-			for (const prefix of ['a ', `a ${br}`, 'a;', 'a|', '$(', '`', '\\\\`', '`a \\`', '']) {
+			for (const prefix of ['a; ', `a; ${br}`, 'a;', 'a|', '$(', '`', '`a \\`', '']) {
 				assert.deepEqual(
 					picked(`${prefix}${br}done`, types),
 					[['keyword', 'done']],
@@ -469,12 +562,15 @@ describe('lexer_bash heredocs', () => {
 	});
 
 	test('a backslash is literal in the plain quote after a `$$`', () => {
-		assert.deepEqual(picked("cat <<$$'a\\' done\nx\n$$a\\\nif", ['heredoc_delimiter', 'keyword']), [
-			['heredoc_delimiter', "<<$$'a\\'"],
-			['keyword', 'done'],
-			['heredoc_delimiter', '$$a\\'],
-			['keyword', 'if']
-		]);
+		assert.deepEqual(
+			picked("cat <<$$'a\\'; done\nx\n$$a\\\nif", ['heredoc_delimiter', 'keyword']),
+			[
+				['heredoc_delimiter', "<<$$'a\\'"],
+				['keyword', 'done'],
+				['heredoc_delimiter', '$$a\\'],
+				['keyword', 'if']
+			]
+		);
 	});
 
 	test('an empty quoted delimiter closes at the first empty line', () => {

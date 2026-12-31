@@ -27,10 +27,13 @@ import {
  * for the expansions inside them. A heredoc with a quoted delimiter has none, and backticks in a
  * heredoc aren't recognized.
  *
- * Keywords, builtins, and booleans are recognized by the word alone, not by its
- * position: `done` in `echo done` is a keyword. A word is a run of `\w` chars, so the `test` of
- * `run-test` is a builtin. Word characters right after an expansion or a string continue its
- * word, so the `done` of `$1done` isn't one.
+ * Keywords and builtins are recognized only where bash reads them, so `test` is a builtin in
+ * `test -f a` and plain in `npm run test`. `BashFrame.place` tracks that with one value and no
+ * grammar, so some rarer places aren't recognized, such as a command after a leading redirect
+ * (`>f echo a`). Neither is one that another command runs (`command cd`). A bare `$` before a
+ * blank is read as a prompt, and a command can follow it. Booleans are recognized as an argument
+ * or a value too. All three have to be a whole word: `run-test`, `test.sh`, and `$1done` hold
+ * none.
  *
  * Nesting runs on an explicit frame stack (`BashFrame`), so arbitrarily deep
  * input tokenizes fully without touching the JS call stack.
@@ -85,7 +88,25 @@ const WORDS: Map<string, number> = words_map(
 // a word's value in `WORD_INDEX`: its kind in the low bits and flags above
 const KIND_MASK = 15;
 const F_FUNCTION = 16; // the `function` keyword — the next word names the function
-WORDS.set('function', K_KEYWORD | F_FUNCTION);
+const F_COMMAND = 32; // a command follows
+const F_CLOSED = 64; // ends a compound command
+const F_FOR = 128; // `for` and `select`, whose `in` or `do` follows a name
+const F_CASE = 256; // `case`, whose `in` follows a word
+const F_IN = 512;
+const F_DO = 1024;
+const F_ESAC = 2048;
+for (const [flags, words] of [
+	[F_FUNCTION, 'function'],
+	[F_COMMAND, 'if then else elif while until time coproc'],
+	[F_COMMAND | F_DO, 'do'],
+	[F_CLOSED, 'fi done'],
+	[F_CLOSED | F_ESAC, 'esac'],
+	[F_FOR, 'for select'],
+	[F_CASE, 'case'],
+	[F_IN, 'in']
+] as const) {
+	for (const word of words.split(' ')) WORDS.set(word, K_KEYWORD | flags);
+}
 
 const WORD_INDEX = new WordIndex(WORDS);
 
@@ -126,6 +147,9 @@ const is_metachar = (c: number): boolean =>
 	c === 41 || // )
 	c === 60 || // <
 	c === 62; // >
+
+/** Whether `c` before a `|` or `&` makes it part of a redirect: `>|`, `>&`, or `<&`. */
+const is_redirect_end = (c: number): boolean => c === 62 || c === 60;
 
 /** Whether `c` right before a `(` opens an extglob pattern, such as `@(a|b)`. */
 const is_extglob_op = (c: number): boolean =>
@@ -268,6 +292,13 @@ const R_CMDSUB = 1; // `$(…)` interior → emit `)`, close the container, adva
 const R_ARITH = 2; // `$((…))` interior → emit the second `)`, advance
 const R_BACKTICK = 3; // backtick interior → emit the closing backtick, close, advance
 
+// what bash would read a word as, for `BashFrame.place`
+const P_COMMAND = 0; // a command's name, or a keyword
+const P_CLOSED = 1; // a keyword, right after a compound command: the `then` of `if (a) then`
+const P_ARG = 2; // an argument, or the rest of a word
+const P_VALUE = 3; // the value of a leading assignment, up to a blank: the `b` of `a=b c`
+const P_PATTERN = 4; // a `case` pattern, or the `esac` after the last one
+
 /**
  * One suspended window scan on the explicit stack. A substitution pushes a frame
  * for its interior. String and heredoc bodies don't take one: they scan inline,
@@ -298,6 +329,14 @@ interface BashFrame {
 	hd_resume: number;
 	/** A `function` keyword awaits its name. */
 	prev_function_kw: boolean;
+	/** What the next word is, one of the `P_*` values. */
+	place: number;
+	/** The `F_FOR` or `F_CASE` of a `for`, `select`, or `case` that awaits its `in` or `do`, or 0. */
+	clause: number;
+	/** The end of that keyword. The word after it is a name, even `in`. */
+	clause_start: number;
+	/** Inside the parens of an array, `a=(…)`, whose words are all values. */
+	array: boolean;
 	/**
 	 * Where the last expansion, string, escaped char, extglob pattern, or line continuation
 	 * inside a word ended, or -1. An escaped backtick doesn't count, nor does a continuation
@@ -362,6 +401,10 @@ const create_bash_frame = (): BashFrame => ({
 	hd_delim_end: 0,
 	hd_resume: 0,
 	prev_function_kw: false,
+	place: P_COMMAND,
+	clause: 0,
+	clause_start: 0,
+	array: false,
 	joined: -1,
 	pending: [],
 	pending_idx: 0,
@@ -398,6 +441,10 @@ const mac_push_window = (
 	f.to = to;
 	f.sub = S_NONE;
 	f.prev_function_kw = false;
+	f.place = ret === R_ARITH ? P_ARG : P_COMMAND;
+	f.clause = 0;
+	f.clause_start = 0;
+	f.array = false;
 	f.joined = -1;
 	f.pending_idx = 0;
 	f.draining = false;
@@ -613,6 +660,24 @@ const drain_pending = (mac: BashMachine, frame: BashFrame): boolean => {
 	return true;
 };
 
+/** Whether a word that ends at `i` is whole, with nothing after it that continues it. */
+const is_word_end = (text: string, i: number, to: number): boolean => {
+	if (i >= to) return true;
+	const c = text.charCodeAt(i);
+	if (c === 92) {
+		// a line continuation, taken to end the word, or an escaped backtick
+		return text.charCodeAt(i + 1) === 96 || skip_line_break(text, i + 1) !== i + 1;
+	}
+	return is_space(c) || is_metachar(c);
+};
+
+/**
+ * Whether an operator at the scan position separates commands. In arithmetic, `[[ … ]]`, an
+ * extglob pattern, and an array it's part of an expression.
+ */
+const separates_commands = (frame: BashFrame): boolean =>
+	frame.arith === 0 && !frame.cond && frame.glob === 0 && !frame.array;
+
 /**
  * Scans a multi-char operator starting at `i` for the leading char `c`
  * (one of `| & > !`); heredoc, `<<<`, `;;`, and `=` cases are handled by the
@@ -674,6 +739,27 @@ const run_bash_sub = (mac: BashMachine, frame: BashFrame): boolean => {
 	return true;
 };
 
+/** Whether the keyword at `i`, whose value in `WORD_INDEX` is `word`, is one in its `place`. */
+const is_bash_keyword = (
+	text: string,
+	i: number,
+	word: number,
+	place: number,
+	frame: BashFrame
+): boolean => {
+	if ((word & F_IN) !== 0 || ((word & F_DO) !== 0 && place > P_CLOSED)) {
+		return (
+			frame.clause !== 0 &&
+			((word & F_IN) !== 0 || frame.clause === F_FOR) &&
+			is_word_start(text, i) &&
+			skip_blank(text, frame.clause_start, i) !== i
+		);
+	}
+	return (
+		place <= P_CLOSED || (place === P_PATTERN && (word & F_ESAC) !== 0 && is_word_start(text, i))
+	);
+};
+
 /**
  * Runs (or resumes) a window frame — the core per-token scan. Returns `true` when
  * the window completes, at its end or at its `term` delimiter, or `false` after
@@ -694,6 +780,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 	let i = frame.i;
 	let prev_function_kw = frame.prev_function_kw;
+	let { place } = frame;
 	let joined = frame.joined;
 
 	while (i < to) {
@@ -701,9 +788,12 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		if (c === 10) {
 			i++;
+			// a `[[ … ]]` left open isn't trusted past its line
+			if (place !== P_PATTERN && frame.arith === 0 && !frame.array) place = P_COMMAND;
 			if (frame.pending.length > 0) {
 				frame.i = i;
 				frame.prev_function_kw = prev_function_kw;
+				frame.place = place;
 				frame.draining = true;
 				if (!drain_pending(mac, frame)) return false;
 				i = frame.i;
@@ -712,6 +802,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		}
 		if (is_space(c)) {
 			i++;
+			if (place === P_VALUE && !frame.array) place = P_COMMAND;
 			continue;
 		}
 
@@ -730,6 +821,12 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				continue;
 			}
 			i += 2;
+			if (place <= P_CLOSED) {
+				// an escaped backtick opens or closes a nested substitution within backticks
+				if (text.charCodeAt(i - 1) !== 96) place = P_ARG;
+			} else if (place === P_ARG && text.charCodeAt(i - 1) === 96) {
+				if (is_word_start(text, i - 2)) place = P_COMMAND;
+			}
 			// an escaped backtick opens a nested substitution within backticks, so it joins nothing
 			if (text.charCodeAt(i - 1) !== 96) joined = i;
 			continue;
@@ -776,9 +873,11 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// `$` expansions
 		if (c === 36) {
 			const c1 = text.charCodeAt(i + 1);
+			if (place <= P_CLOSED && c1 !== 32) place = P_ARG; // `$ ` is a prompt
 			if (c1 === 40) {
 				frame.i = i;
 				frame.prev_function_kw = prev_function_kw;
+				frame.place = place;
 				mac_push_dollar_paren(mac, i, to);
 				return false;
 			}
@@ -796,6 +895,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		// strings
 		if (c === 34) {
+			if (place <= P_CLOSED) place = P_ARG;
 			l.open(T_STRING, i);
 			const r = scan_dquote_body(l, i + 1, to);
 			if (r >= 0) {
@@ -810,11 +910,13 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			frame.i = j;
 			frame.sub = S_DQUOTE;
 			frame.prev_function_kw = prev_function_kw;
+			frame.place = place;
 			if (text.charCodeAt(j) === 96) mac_push_backtick(mac, j, to);
 			else mac_push_dollar_paren(mac, j, to);
 			return false;
 		}
 		if (c === 39) {
+			if (place <= P_CLOSED) place = P_ARG;
 			const close = text.indexOf("'", i + 1);
 			const e = close === -1 || close >= to ? to : close + 1;
 			l.leaf(T_STRING, i, e);
@@ -825,14 +927,17 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		// legacy backtick command substitution
 		if (c === 96) {
+			if (place <= P_CLOSED) place = P_ARG;
 			frame.i = i;
 			frame.prev_function_kw = prev_function_kw;
+			frame.place = place;
 			mac_push_backtick(mac, i, to);
 			return false;
 		}
 
 		// numbers and file descriptors
 		if (is_digit(c)) {
+			if (place <= P_CLOSED) place = P_ARG;
 			const next = text.charCodeAt(i + 1);
 			// a shift's left operand (`((1<<2))`). Before `>`, `>>`, or one `<` a digit stays a
 			// descriptor even in arithmetic, since `((cmd 4>&-) | …)` is a nested subshell
@@ -856,12 +961,15 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		if (is_ascii_word(c)) {
 			let wend = i + 1;
 			while (wend < to && is_ascii_word(text.charCodeAt(wend))) wend++;
+			const word_place = place;
+			if (place <= P_CLOSED) place = P_ARG;
 			if (i === joined) {
 				i = wend;
 				continue;
 			}
 			if (fn) {
 				l.leaf(T_FUNCTION, i, wend);
+				place = P_CLOSED; // its body follows
 				i = wend;
 				continue;
 			}
@@ -873,13 +981,32 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			}
 			const word = WORD_INDEX.find(text, i, wend);
 			const kind = word & KIND_MASK;
-			if (kind === K_KEYWORD) {
-				l.leaf(T_KEYWORD, i, wend);
-				if ((word & F_FUNCTION) !== 0) prev_function_kw = true;
-			} else if (kind === K_BUILTIN) {
-				l.leaf(T_BUILTIN, i, wend);
+			if (kind === 0 || !is_word_end(text, wend, to)) {
+				// `a=b` or `a+=b` before a command
+				if (word_place === P_COMMAND) {
+					const e = text.charCodeAt(wend) === 43 ? wend + 1 : wend;
+					if (text.charCodeAt(e) === 61) place = P_VALUE;
+				}
 			} else if (kind === K_BOOLEAN) {
-				l.leaf(T_BOOLEAN, i, wend);
+				if (is_word_start(text, i) || text.charCodeAt(i - 1) === 61) l.leaf(T_BOOLEAN, i, wend);
+			} else if (kind === K_BUILTIN) {
+				if (word_place === P_COMMAND) l.leaf(T_BUILTIN, i, wend);
+			} else if (is_bash_keyword(text, i, word, word_place, frame)) {
+				l.leaf(T_KEYWORD, i, wend);
+				if ((word & F_COMMAND) !== 0) {
+					place = P_COMMAND;
+					if ((word & F_DO) !== 0) frame.clause = 0;
+				} else if ((word & F_CLOSED) !== 0) {
+					place = P_CLOSED;
+				} else if ((word & (F_FOR | F_CASE)) !== 0) {
+					frame.clause = word & (F_FOR | F_CASE);
+					frame.clause_start = wend;
+				} else if ((word & F_IN) !== 0) {
+					place = frame.clause === F_CASE ? P_PATTERN : P_ARG;
+					frame.clause = 0;
+				} else if ((word & F_FUNCTION) !== 0) {
+					prev_function_kw = true;
+				}
 			}
 			i = wend;
 			continue;
@@ -887,6 +1014,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		// `<` — here-string, heredoc, or `<`/`<<` operator
 		if (c === 60) {
+			if (place <= P_CLOSED) place = P_ARG;
 			if (text.charCodeAt(i + 1) === 60) {
 				if (text.charCodeAt(i + 2) === 60) {
 					l.leaf(T_OPERATOR, i, i + 3); // `<<<`
@@ -899,6 +1027,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					// suspended mid-body at a substitution — the submode resume
 					// finishes the heredoc
 					frame.prev_function_kw = prev_function_kw;
+					frame.place = place;
 					return false;
 				}
 				if (consumed !== -1) {
@@ -928,7 +1057,13 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 
 		// `;;` operator vs `;` punctuation
 		if (c === 59) {
-			if (text.charCodeAt(i + 1) === 59) {
+			const c1 = text.charCodeAt(i + 1);
+			// the regex of a `[[ … ]]` can hold a `;` only in parens, and rarely before a blank
+			if (frame.cond && (i + 1 >= to || is_space(c1))) frame.cond = false;
+			if (separates_commands(frame)) {
+				place = c1 === 59 || c1 === 38 ? P_PATTERN : P_COMMAND; // `;;` or `;&`
+			}
+			if (c1 === 59) {
 				l.leaf(T_OPERATOR, i, i + 2);
 				i += 2;
 			} else {
@@ -953,6 +1088,18 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// operators
 		if (c === 124 || c === 38 || c === 62 || c === 33) {
 			const len = bash_operator_len(text, i, to, c);
+			if (c === 33) {
+				// a `!` before a blank negates the command after it
+				if (place <= P_CLOSED && !is_space(text.charCodeAt(i + 1))) place = P_ARG;
+			} else if (c === 62 || (c === 38 && text.charCodeAt(i + 1) === 62)) {
+				if (place <= P_CLOSED) place = P_ARG; // `>`, `>>`, `&>`, or `&>>`
+			} else if (
+				place !== P_PATTERN &&
+				separates_commands(frame) &&
+				!is_redirect_end(text.charCodeAt(i - 1))
+			) {
+				place = P_COMMAND;
+			}
 			l.leaf(T_OPERATOR, i, i + len);
 			i += len;
 			continue;
@@ -981,6 +1128,26 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			} else if (c === 41 && frame.glob > 0 && --frame.glob === 0) {
 				joined = i + 1; // the word goes on after the pattern
 			}
+			if (c === 40) {
+				if (text.charCodeAt(i - 1) === 61 && i !== joined && separates_commands(frame)) {
+					frame.array = true;
+				} else if (frame.arith > 0) {
+					if (place <= P_CLOSED) place = P_ARG;
+				} else if (place !== P_PATTERN && separates_commands(frame)) {
+					place = P_COMMAND;
+				}
+			} else if (c === 41) {
+				if (frame.array) {
+					if (frame.glob === 0 && i + 1 !== joined) frame.array = false;
+				} else if (separates_commands(frame) && i + 1 !== joined) {
+					place = place === P_PATTERN ? P_COMMAND : P_CLOSED;
+				}
+			} else if (place <= P_CLOSED) {
+				// a `{` before a blank opens a group, and a `}` closes one
+				if (c === 125) place = P_CLOSED;
+				else if (c === 123 && is_space(text.charCodeAt(i + 1))) place = P_COMMAND;
+				else if (c !== 93 || place !== P_CLOSED) place = P_ARG; // not the end of a `]]`
+			}
 			// the blanks tell the keywords from the `[[:space:]]` of a regex
 			if (c === 91 && text.charCodeAt(i + 1) === 91) {
 				if (i !== joined && is_word_start(text, i) && is_space(text.charCodeAt(i + 2))) {
@@ -992,6 +1159,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				i !== joined &&
 				is_space(text.charCodeAt(i - 1))
 			) {
+				if (frame.cond) place = P_CLOSED;
 				frame.cond = false;
 			}
 			l.leaf(T_PUNCTUATION, i, i + 1);
@@ -1000,10 +1168,12 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		}
 
 		i++; // anything else is plain text
+		if (place <= P_CLOSED) place = P_ARG;
 	}
 
 	frame.i = i;
 	frame.prev_function_kw = prev_function_kw;
+	frame.place = place;
 	return true;
 };
 
