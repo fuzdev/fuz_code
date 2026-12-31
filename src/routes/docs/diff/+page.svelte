@@ -117,12 +117,13 @@ export const VERSION = 2;
 				top. Added and removed rows are semantic <code>&lt;ins&gt;</code>/<code>&lt;del&gt;</code>
 				elements, the markers and gutters stay out of copied text, and unchanged regions collapse
 				into expandable <code>&lt;details&gt;</code> blocks with no JS. Requires
-				<code>theme_diff.css</code>.
+				<code>theme_diff.css</code> alongside <code>theme.css</code>.
 			</p>
 			<p>
-				Within a change, a removed line pairs with the added line most similar to it. The pair gets
-				the emphasis and shares a row in the split view. A diff of two static strings is rendered at
-				build time by the preprocessor, described in <TomeLink slug="usage" />.
+				Within a change, removed lines pair with added lines by similarity, in order, and lines too
+				different stay unpaired. A pair gets the emphasis and shares a row in the split view. A diff
+				of two static strings can be rendered at build time by the preprocessor, described in
+				<TomeLink slug="usage" />.
 			</p>
 
 			<Code
@@ -253,9 +254,11 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 				reveals the lines around it first.
 			</p>
 			<p>
-				The default <code>'details'</code> needs no JS but puts every elided line in the DOM, and
-				<code>'omit'</code> renders only the count. For a static render,
-				<DeclarationLink name="render_diff_segments" /> draws the same rows in keyed pieces.
+				The default <code>'details'</code> needs no JS but puts every elided line in the DOM,
+				<code>'omit'</code> renders only the count, and <code>'none'</code> elides nothing. To
+				expand lines in a component of your own, <DeclarationLink name="render_diff_segments" />
+				renders the same rows in keyed pieces, and <DeclarationLink name="diff_expand_range" />
+				gives the lines a clicked button reveals.
 			</p>
 
 			<Code
@@ -314,17 +317,19 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 		<TomeSection>
 			<TomeSectionHeader text="Patches" />
 			<p>
-				A file too big to fetch whole can render from its patch alone: pass the hunks — one file's
-				<code>DiffHunk</code>s, which fuz_util parses from <code>git diff</code> output — as
-				<code>hunks</code>, through <DeclarationLink name="create_diff_patch_source" />. Each run of
-				hunks is lexed on its own, so highlighting is approximate where a hunk starts inside a
-				comment or string opened above it (Svelte, HTML, and Markdown guess whether a hunk sits
-				inside a <code>&lt;script&gt;</code>, a <code>&lt;style&gt;</code>, or a fence, through the
-				language's <code>snippet_prefix</code>), and the lines between hunks show as counts with
-				nothing to expand. The lines after the last hunk count when <code>b_line_count</code> is
-				known, or when <code>patch_context</code>, the patch's <code>-U</code>, proves the last hunk
-				reaches the end of the file. To cache the patch source, or to handle malformed hunks rather
-				than have <code>hunks</code> throw, build it yourself and pass it as <code>source</code>.
+				A file too big to fetch whole can render from its patch alone: pass its
+				<code>DiffHunk</code>s as <code>hunks</code>. fuz_util's <code>diff_hunks_parse</code> reads
+				them from one file's <code>git diff</code> output. Each run of hunks is lexed on its own, so
+				highlighting is approximate where a hunk starts inside a comment or string opened above it
+				(Svelte, HTML, and Markdown guess whether a hunk sits inside a <code>&lt;script&gt;</code>,
+				a <code>&lt;style&gt;</code>, or a fence, through the language's
+				<code>snippet_prefix</code>), and the lines between hunks show as counts with nothing to
+				expand. The count after the last hunk has a number when <code>a_line_count</code> or
+				<code>b_line_count</code> is given, and is left out when <code>patch_context</code>, the
+				patch's <code>-U</code>, or a missing final newline proves the last hunk reaches the end of
+				the file. To cache the patch source, or to handle malformed hunks rather than have
+				<code>hunks</code> throw, build it with <DeclarationLink name="create_diff_patch_source" />
+				and pass it as <code>source</code>.
 			</p>
 			<p>
 				When both texts arrive, swap <code>hunks</code> for a model as <code>source</code> (or

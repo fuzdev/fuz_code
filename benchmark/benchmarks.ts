@@ -32,13 +32,13 @@ const WARMUP_ITERATIONS = 50;
 const LARGE_CONTENT_MULTIPLIER = 100;
 // pathological cases are regression tripwires, not headline numbers — a
 // shorter budget keeps the full run's added cost modest while still giving
-// the baseline compare thousands of iterations per case
+// the baseline compare a few hundred iterations of the slowest case
 const PATHOLOGICAL_BENCHMARK_TIME = 3000;
 const PATHOLOGICAL_SIZE = 32768;
 
 const BASELINE_FILE = 'benchmark/baseline.json';
-// 10% threshold matches fuz_ui — system-level variance (thermal, scheduler)
-// easily causes 5-8% swings in hot tokenizer loops.
+// system-level variance (thermal, scheduler) easily causes 5-8% swings in hot
+// lexer loops, so only a slowdown of 10% or more counts
 const REGRESSION_THRESHOLD = 1.1;
 const STALENESS_WARNING_DAYS = 30;
 
@@ -264,7 +264,7 @@ const read_git_labels = async (): Promise<{
 	return { git_commit, git_branch };
 };
 
-/** Save the baseline to disk, formatted with tsv so `gro check` stays clean. */
+/** Saves the baseline to disk. */
 const save_baseline = async (results: Array<BenchmarkResult>): Promise<void> => {
 	const baseline = benchmark_baseline_create(results, {
 		...(await read_git_labels()),

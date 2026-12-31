@@ -1,7 +1,9 @@
 /*
 
 CSS variables for the fuz_code themes when not using fuz_css.
-Import this alongside theme.css or theme_highlight.css.
+Import this alongside theme.css or theme_highlight.css. The dark values apply
+only where the page's `color-scheme` allows dark, as fuz_css's does
+(`:root { color-scheme: light dark; }`).
 
 Values are sRGB snapshots of fuz_css's derived OKLCH palette at stop 60
 (`--palette_X_60`) and the neutral text scale (`--text_60`), per scheme -

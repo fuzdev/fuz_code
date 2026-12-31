@@ -349,7 +349,8 @@ const to_budget = (
 	const by_name = new Map(results.map((r) => [r.construct.name, r]));
 	if (by_name.size !== results.length) throw Error(`${lang} has two constructs of one name`);
 	const kinds = results.flatMap((r) => (r.construct.kind === undefined ? [] : [r.construct.kind]));
-	if (new Set(kinds).size !== kinds.length) throw Error(`${lang} prices one kind with two constructs`);
+	if (new Set(kinds).size !== kinds.length)
+		throw Error(`${lang} prices one kind with two constructs`);
 	const rows: Array<BudgetRow> = [];
 	for (const r of results) {
 		const { kind, minus, per_char = false, name } = r.construct;
@@ -364,7 +365,8 @@ const to_budget = (
 		if (in_unit === undefined) {
 			throw Error(`${lang} construct "${name}" emits no "${kind}", it emits: ${r.emits}`);
 		}
-		const cost_ns = Math.max(0, ns) / ((per_char ? in_unit.chars : in_unit.count) / CONSTRUCT_REPEAT);
+		const cost_ns =
+			Math.max(0, ns) / ((per_char ? in_unit.chars : in_unit.count) / CONSTRUCT_REPEAT);
 		const held = census.types.get(kind);
 		const count = held === undefined ? 0 : per_char ? held.chars : held.count;
 		rows.push({
@@ -698,7 +700,9 @@ const format_constructs = (r: LangResult, reference: Reference | null): string =
 		['construct', 'unit', 'emits', 'ns/unit', 'ns/token', 'floor', '× floor', 'Δ', ''],
 		r.constructs.map((c) => [
 			c.construct.name,
-			JSON.stringify(c.construct.unit.length > 24 ? c.construct.unit.slice(0, 21) + '…' : c.construct.unit),
+			JSON.stringify(
+				c.construct.unit.length > 24 ? c.construct.unit.slice(0, 21) + '…' : c.construct.unit
+			),
 			c.emits.length > 44 ? c.emits.slice(0, 43) + '…' : c.emits,
 			format_ns(c.lex.ns),
 			c.tokens === 0 ? '—' : format_ns(c.lex.ns / c.tokens),

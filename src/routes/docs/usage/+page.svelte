@@ -55,6 +55,10 @@ import '@fuzdev/fuz_code/theme.css';
 // if not using fuz_css, add this too:
 import '@fuzdev/fuz_code/theme_variables.css';"
 		/>
+		<p>
+			The dark colors of <code>theme_variables.css</code> apply where the page opts in to a dark
+			color scheme, as with <code>{':root { color-scheme: light dark; }'}</code>.
+		</p>
 	</TomeSection>
 	<TomeSection>
 		<TomeSectionHeader text="Preprocessor" />
@@ -86,7 +90,9 @@ export default defineConfig({
 		/>
 		<p>
 			A <code>content</code> that is statically known (a string, a top-level constant, or a ternary
-			of those) is replaced with pre-rendered HTML. Anything else is left for runtime styling.
+			of those) is replaced with pre-rendered HTML when <code>lang</code> is absent or a static,
+			registered language and the usage has no spread or <code>syntax_styler</code>. Anything else
+			is left for runtime styling.
 		</p>
 		<p>
 			A <DeclarationLink name="CodeDiff" /> whose <code>a</code> and <code>b</code> are statically
@@ -99,7 +105,7 @@ export default defineConfig({
 	<TomeSection>
 		<TomeSectionHeader text="Svelte support" />
 		<p>
-			The Svelte lexer was originally based on
+			The Svelte support was originally based on
 			<a href="https://github.com/pngwn/prism-svelte"><code>prism-svelte</code></a> by
 			<a href="https://github.com/pngwn">@pngwn</a> (<a href="https://pngwn.at/">pngwn.at</a>).
 			<DeclarationLink name="Code" /> styles <a href="https://svelte.dev/">Svelte</a> by default:
@@ -232,8 +238,9 @@ const html = styler.stylize('<div class="example">hello</div>', 'html');`}
 		<TomeSectionHeader text="Experimental highlighting API" />
 		<p>
 			fuz_code also has experimental support for the CSS Custom Highlight API with
-			<DeclarationLink name="CodeHighlight" /> — see the <TomeLink slug="samples" /> and
-			<TomeLink slug="textarea" />.
+			<DeclarationLink name="CodeHighlight" /> and <DeclarationLink name="CodeTextarea" />, an
+			editable input. Import <code>theme_highlight.css</code> instead of <code>theme.css</code> for
+			them. See <TomeLink slug="samples" /> and <TomeLink slug="textarea" />.
 		</p>
 	</TomeSection>
 </TomeContent>

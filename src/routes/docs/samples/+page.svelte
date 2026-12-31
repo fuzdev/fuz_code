@@ -55,18 +55,18 @@
 	{#if at_root}
 		<section>
 			<p>
-				Syntax-styled <TomeLink slug="samples" /> in every supported language, rendered with
-				<DeclarationLink name="Code" /> and the experimental
+				Syntax-styled <TomeLink slug="samples" /> in the built-in languages except <code>xml</code>,
+				rendered with <DeclarationLink name="Code" /> and the experimental
 				<DeclarationLink name="CodeHighlight" />.
 			</p>
 		</section>
 	{:else}
 		<section>
 			<p>
-				Code samples in every supported language. Filter by language and toggle the renderers:
-				<DeclarationLink name="Code" /> (standard HTML with <code>.token_*</code> classes) and the
-				experimental <DeclarationLink name="CodeHighlight" /> (CSS Custom Highlight API, ranges).
-				With both on, each sample renders side by side.
+				Code samples in the built-in languages except <code>xml</code>. Filter by language and
+				toggle the renderers: <DeclarationLink name="Code" /> (standard HTML with
+				<code>.token_*</code> classes) and the experimental <DeclarationLink name="CodeHighlight" />
+				(CSS Custom Highlight API, ranges). With both on, each sample renders side by side.
 			</p>
 
 			<div class="row_wrap gap_xs mb_md">

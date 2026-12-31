@@ -20,7 +20,9 @@ gro check # typecheck, test, gen check, format check (run before committing)
 ```
 
 It runs neither ESLint nor a build, which CI adds, and no benchmark: time a
-change to a lexer or to the HTML renderer (see [Performance](#performance)).
+change to a lexer or to the HTML renderer (see [Performance](#performance)). Its
+format check covers `src/` and the gro and Vite configs, so format a file in
+`benchmark/` by naming it: `gro format benchmark/cost_model.ts`.
 
 Where to look:
 
@@ -40,7 +42,8 @@ Where to look:
 - `esm-env` (required peer) - the `DEV` flag
 - `@fuzdev/fuz_util` (required peer) - preprocessor helpers, and the diff
   data the diff viewer renders
-- `svelte` (optional peer) - `Code.svelte` and the other components
+- `svelte` (optional peer) - the components, and the parser that
+  `svelte_preprocess_fuz_code` uses
 - `@fuzdev/fuz_css` (optional peer) - color variables for the theme
 - `magic-string`, `zimmerframe` (`dependencies`) - used only by
   `svelte_preprocess_fuz_code`
@@ -62,8 +65,8 @@ Out of scope:
   pre-renders static content, but the model is runtime lexing
 - TextMate grammar compatibility (some edge cases differ from IDE
   highlighting) and VS Code themes
-- line numbers or a code editor (the experimental `CodeTextarea` is a styled
-  input only)
+- line numbers outside diffs, or a code editor (the experimental
+  `CodeTextarea` is a styled input only)
 - syntax validation or error reporting
 
 ## Architecture
@@ -112,6 +115,11 @@ streams HTML from it in one forward pass, wrapping spans in classes like
 time, and its comment says which usages count. `transform_code_diff_usage` reads
 the props that shape a diff's rows one by one, so a new one has to be read there
 too. Otherwise it's ignored, and the rows are rendered without it.
+
+This repo's site pre-renders its static examples with the preprocessor from
+`dist/` (`vite.config.ts`), so after a change to a lexer or a renderer they show
+the old output until `gro build`. The samples page renders at runtime from
+`src/lib`.
 
 ### Generated files
 
@@ -184,7 +192,9 @@ too. Otherwise it's ignored, and the rows are rendered without it.
    must be a registered id or alias
 4. Add the extension to the `file_filter` regexes in both
    `src/routes/samples/all.gen.ts` and `src/test/fixtures/helpers.ts`
-   (separate copies; a sample the filter misses is silently skipped)
+   (separate copies: a fixture test catches a miss in `helpers.ts`, but no test
+   catches one in `all.gen.ts`, which leaves the language out of the docs samples
+   and the benchmarks)
 5. Add it to `sample_langs` in `code_sample.ts` (order drives the docs), to
    `src/routes/lang_color.ts` (a `Record<SampleLang, string>`, so typecheck
    catches a miss), and to `languages` in
@@ -263,8 +273,10 @@ Comparisons with other libraries (Prism, Shiki, Twinkleplop) live in the separat
 [syntax-highlighter-bench](https://github.com/ryanatkn/syntax-highlighter-bench)
 repo ([site](https://syntax-highlighter-bench.ryanatkn.com/)), which times each
 library in its own process on a neutral corpus. Its results back the speed
-claims in the README and on the benchmark docs page, whose figures are copied
-from a bench run along with that run's versions, date, and machine.
+claims in the README and on the benchmark docs page. The figures in the page's
+table are copied from one bench run, with that run's versions, date, and
+machine, and the README's is the geometric mean of the page's Shiki column:
+update them together.
 
 The internal benchmark's result files:
 

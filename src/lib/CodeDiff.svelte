@@ -119,9 +119,9 @@
 <!--
 @component
 Renders a syntax-highlighted diff of two versions of a text, unified or side by side (`split`).
-Pass one of `a` and `b`, a prepared `source`, a patch's `hunks`, or `dangerous_raw_html`. Import
-`theme_diff.css` alongside `theme.css`, and `theme_variables.css` too when the page doesn't use
-fuz_css. Remaining props go on the wrapper `<div>`.
+Pass both `a` and `b`, or a prepared `source`, a patch's `hunks`, or `dangerous_raw_html` in
+their place. Import `theme_diff.css` alongside `theme.css`, and `theme_variables.css` too when
+the page doesn't use fuz_css. Remaining props go on the wrapper `<div>`.
 
 The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 -->

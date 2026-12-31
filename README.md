@@ -8,7 +8,8 @@
 
 `fuz_code` is a syntax styler: it turns source code into HTML with
 token CSS classes, or ranges for the
-[CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API).
+[CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API),
+and renders syntax-highlighted diffs.
 It originated as a fork of [Prism](https://prismjs.com/) by [Lea Verou](https://lea.verou.me/)
 and has since been rewritten: each language has a lexer that scans without
 regular expressions and emits tokens as a flat stream in a typed array, for high performance.
@@ -34,7 +35,8 @@ Optional integrations:
 
 - [Svelte](https://svelte.dev/) support:
   - a [Svelte lexer](src/lib/lexer_svelte.ts)
-  - Svelte components: [`Code`](src/lib/Code.svelte) renders HTML; the experimental
+  - Svelte components: [`Code`](src/lib/Code.svelte) renders HTML and
+    [`CodeDiff`](src/lib/CodeDiff.svelte) renders diffs; the experimental
     [`CodeHighlight`](src/lib/CodeHighlight.svelte) and
     [`CodeTextarea`](src/lib/CodeTextarea.svelte) use the CSS Custom Highlight API
   - a [build-time preprocessor](src/lib/svelte_preprocess_fuz_code.ts)
@@ -49,11 +51,12 @@ orders of magnitude faster for runtime usage, about 60x at the geometric mean
 across languages in
 [syntax-highlighter-bench](https://syntax-highlighter-bench.ryanatkn.com/)
 ([repo](https://github.com/ryanatkn/syntax-highlighter-bench)), which also
-covers Prism and [Twinkleplop](https://twinkleplop.pngwn.at/). fuz_code runs one
-single-pass lexer per language rather than the
-[Oniguruma regexp engine](https://shiki.matsu.io/guide/regex-engines) that
-TextMate grammars require. Shiki targets build-time use and supports far more
-languages and themes.
+covers Prism and [Twinkleplop](https://twinkleplop.pngwn.at/). The
+[benchmark page](https://code.fuz.dev/docs/benchmark) has the ratio per language,
+and the run's versions and machine. fuz_code runs one single-pass lexer per
+language rather than TextMate grammars on a
+[regexp engine](https://shiki.style/guide/regex-engines). Shiki targets
+build-time use and supports far more languages and themes.
 
 fuz_code is part of the [Fuz stack](https://www.fuz.dev/stack)
 ([intro post](https://www.fuz.dev/blog/1-fuz-is-a-free-software-stack-for-human-agency), [@fuzdev](https://github.com/fuzdev)).
@@ -107,6 +110,9 @@ import '@fuzdev/fuz_code/theme.css';
 import '@fuzdev/fuz_code/theme_variables.css';
 ```
 
+The dark colors of `theme_variables.css` apply where the page opts in to a dark
+color scheme, as with `:root { color-scheme: light dark; }`.
+
 ### Modules
 
 - [@fuzdev/fuz_code/syntax_styler_global.ts](src/lib/syntax_styler_global.ts) -
@@ -118,7 +124,7 @@ import '@fuzdev/fuz_code/theme_variables.css';
 - [@fuzdev/fuz_code/theme.css](src/lib/theme.css) -
   default theme that depends on [fuz_css](https://github.com/fuzdev/fuz_css)
 - [@fuzdev/fuz_code/theme_variables.css](src/lib/theme_variables.css) -
-  CSS variables for non-fuz_css users, for both themes
+  color variables for the themes, `theme_diff.css` included, for use without fuz_css
 - [@fuzdev/fuz_code/Code.svelte](src/lib/Code.svelte) -
   Svelte component for syntax styling with HTML generation
 - [@fuzdev/fuz_code/svelte_preprocess_fuz_code.ts](src/lib/svelte_preprocess_fuz_code.ts) -
@@ -149,6 +155,7 @@ Registered by default in `syntax_styler_global`:
 - [`json`](src/lib/lexer_json.ts) — accepts comments (JSONC)
 - [`sh`](src/lib/lexer_bash.ts) (`bash`, `shell` — the POSIX/bash family)
 - [`rust`](src/lib/lexer_rust.ts) (`rs`)
+- `plaintext` — escapes the text and styles nothing; every `SyntaxStyler` registers it
 
 Add a language by writing a `SyntaxLang` lexer and registering it with
 `add_lang` — see the existing `lexer_*.ts` modules.
@@ -172,8 +179,8 @@ Issues and questions are welcome.
 
 For browsers that support the
 [CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API),
-fuz_code provides an experimental component that can use native browser highlighting
-as an alternative to HTML generation.
+fuz_code has two experimental components that use it: `CodeHighlight` in place of
+generated HTML, and `CodeTextarea` for editable text.
 
 Browser support is limited, and the API can't apply layout-affecting styles —
 bold, italics, font sizes — so themes that use them render differently.
@@ -193,7 +200,7 @@ is recommended for most use cases.
 <CodeHighlight content={code} mode="ranges" />
 ```
 
-When using the experimental highlight component, import the corresponding theme:
+Both components need `theme_highlight.css`:
 
 ```ts
 // instead of theme.css, import theme_highlight.css in +layout.svelte:
@@ -205,7 +212,7 @@ Experimental modules:
 - [@fuzdev/fuz_code/CodeHighlight.svelte](src/lib/CodeHighlight.svelte) -
   component supporting both HTML generation and CSS Custom Highlight API
 - [@fuzdev/fuz_code/CodeTextarea.svelte](src/lib/CodeTextarea.svelte) -
-  editable `<textarea>` with live range highlighting
+  editable `<textarea>` with live range highlighting; needs fuz_css
 - [@fuzdev/fuz_code/highlight_manager.ts](src/lib/highlight_manager.ts) -
   manages browser [`Highlight`](https://developer.mozilla.org/en-US/docs/Web/API/Highlight)
   and [`Range`](https://developer.mozilla.org/en-US/docs/Web/API/Range) APIs

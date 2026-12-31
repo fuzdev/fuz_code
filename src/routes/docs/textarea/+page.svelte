@@ -37,7 +37,8 @@
 			live using the
 			<a href="https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API">
 				CSS Custom Highlight API
-			</a>. Type below to see it re-highlight. Requires <code>theme_highlight.css</code>.
+			</a>. Type below to see it re-highlight. It's experimental, and requires
+			<code>theme_highlight.css</code> and <a href="https://css.fuz.dev">fuz_css</a>.
 		</p>
 		{#if !supported}
 			<p class="color_e_60">

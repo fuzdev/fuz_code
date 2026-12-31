@@ -107,9 +107,9 @@
 			the same neutral inputs.
 		</p>
 		<p>
-			<a href="https://github.com/shikijs/shiki">Shiki</a> targets build-time use and runs the
-			<a href="https://shiki.matsu.io/guide/regex-engines">Oniguruma regexp engine</a> that TextMate
-			grammars require, trading runtime speed for grammar and theme coverage. fuz_code trades that
+			<a href="https://github.com/shikijs/shiki">Shiki</a> targets build-time use and runs TextMate
+			grammars on a <a href="https://shiki.style/guide/regex-engines">regexp engine</a>, Oniguruma
+			or a JS one, trading runtime speed for grammar and theme coverage. fuz_code trades that
 			coverage for a small, fast runtime path. For static content, the
 			<ModuleLink module_path="svelte_preprocess_fuz_code.ts">
 				svelte_preprocess_fuz_code
@@ -121,10 +121,10 @@
 		<TomeSectionHeader text="Compared to Shiki and Prism" />
 		<p>
 			<a href={BENCH_URL}>syntax-highlighter-bench</a> measures fuz_code against
-			<a href="https://prismjs.com/">Prism</a>, Shiki (both its JavaScript and Oniguruma engines),
-			and <a href="https://twinkleplop.pngwn.at/">Twinkleplop</a>, each in its own process, on real
-			code none of them authored. Highlighting to HTML, fuz_code runs about an order of magnitude
-			faster than Prism and one to two orders of magnitude faster than Shiki:
+			<a href="https://prismjs.com/">Prism</a>, Shiki (both its JS and Oniguruma engines), and
+			<a href="https://twinkleplop.pngwn.at/">Twinkleplop</a>, each in its own process, on real code
+			none of them authored. Highlighting to HTML, fuz_code runs about an order of magnitude faster
+			than Prism and one to two orders of magnitude faster than Shiki:
 		</p>
 		<div class="overflow-x:auto">
 			<table>
@@ -148,10 +148,10 @@
 		</div>
 		<aside>
 			How many times longer each library takes, at the geometric mean over small, medium, and large
-			inputs per language, against the faster of Shiki's two engines. Shiki inlines theme colors on
-			every span where fuz_code and Prism emit classes, so part of its cost is work the others leave
-			to CSS. The <a href="{BENCH_URL}results">full results</a> also cover tokenizing alone,
-			startup, bundle size, and memory.
+			inputs per language, against the faster of Shiki's two engines on each input. Shiki inlines
+			theme colors on every span where fuz_code and Prism emit classes, so part of its cost is work
+			the others leave to CSS. The <a href="{BENCH_URL}results">full results</a> also cover
+			tokenizing alone, startup, bundle size, and memory.
 		</aside>
 		<p>
 			<small>
@@ -293,12 +293,15 @@
 		</ul>
 		<p>
 			The engine keeps no resumable state, so it re-lexes the whole document on every change rather
-			than tokenizing incrementally. In the committed results the largest inputs, up to a few
-			hundred kilobytes of source, take under about ten milliseconds in Node.
+			than tokenizing incrementally. In the internal suite's
+			<a href="https://github.com/fuzdev/fuz_code/blob/main/benchmark/results.md">
+				committed results
+			</a> the largest inputs, up to a few hundred kilobytes of source, take under about ten
+			milliseconds at the median in Node.
 		</p>
 		<p>
-			See <TomeLink slug="usage" /> for the API and <TomeLink slug="samples" /> for output in every
-			language.
+			See <TomeLink slug="usage" /> for the API and <TomeLink slug="samples" /> for rendered
+			samples.
 		</p>
 	</TomeSection>
 </TomeContent>
