@@ -168,7 +168,14 @@ Not bold: ** spaces around **, ** spaces around **.
 
 Not italic: _ spaces around _, _ spaces around _.
 
-Not code: `
+Code can wrap: `multi
+line`, hold a backtick: ``a`b``, and hide _a `delimiter_` from emphasis_.
+
+- in a list `too
+  here`, and `after`
+
+Not code past a blank line: `
+
 multiline`.
 
 ```

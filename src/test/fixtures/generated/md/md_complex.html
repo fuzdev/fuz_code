@@ -168,7 +168,14 @@ Not bold: ** spaces around **, ** spaces around **.
 
 Not italic: _ spaces around _, _ spaces around _.
 
-Not code: `
+Code can wrap: <span class="token_inline_code token_code"><span class="token_punctuation token_code_punctuation">`</span><span class="token_content">multi
+line</span><span class="token_punctuation token_code_punctuation">`</span></span>, hold a backtick: <span class="token_inline_code token_code"><span class="token_punctuation token_code_punctuation">``</span><span class="token_content">a`b</span><span class="token_punctuation token_code_punctuation">``</span></span>, and hide <span class="token_italic"><span class="token_punctuation">_</span>a `delimiter_` from emphasis<span class="token_punctuation">_</span></span>.
+
+<span class="token_list"><span class="token_punctuation">-</span> in a list <span class="token_inline_code token_code"><span class="token_punctuation token_code_punctuation">`</span><span class="token_content">too</span></span></span>
+  <span class="token_inline_code token_code"><span class="token_content">here</span><span class="token_punctuation token_code_punctuation">`</span></span>, and <span class="token_inline_code token_code"><span class="token_punctuation token_code_punctuation">`</span><span class="token_content">after</span><span class="token_punctuation token_code_punctuation">`</span></span>
+
+Not code past a blank line: `
+
 multiline`.
 
 <span class="token_fenced_code"><span class="token_code_fence token_punctuation">```</span>

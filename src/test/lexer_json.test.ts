@@ -46,6 +46,21 @@ describe('lexer_json', () => {
 		assert.deepEqual(tokens_of('[[]]'), [['punctuation', '[[]]']]);
 	});
 
+	test('`jsonc` is an alias', () => {
+		const text = '{"a": 1 /* b */}';
+		assert.strictEqual(
+			syntax_styler_global.stylize(text, 'jsonc'),
+			syntax_styler_global.stylize(text, 'json')
+		);
+		for (const word of ['json', 'jsonc']) {
+			assert.include(
+				syntax_styler_global.stylize(`\`\`\`${word}\n${text}\n\`\`\``, 'md'),
+				'token_lang_json',
+				word
+			);
+		}
+	});
+
 	test('handles jsonc comments', () => {
 		assert.deepEqual(tokens_of('// line\n{/* block */}'), [
 			['comment', '// line'],

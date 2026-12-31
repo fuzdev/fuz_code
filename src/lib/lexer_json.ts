@@ -128,5 +128,5 @@ const lex_json = (l: Lexer): void => {
 	l.pos = i;
 };
 
-/** JSON, registered as `json`. Line and block comments (JSONC) are accepted. */
-export const lexer_json: SyntaxLang = { id: 'json', lex: lex_json };
+/** JSON, registered as `json` and `jsonc`. Both accept line and block comments. */
+export const lexer_json: SyntaxLang = { id: 'json', aliases: ['jsonc'], lex: lex_json };

@@ -133,7 +133,7 @@ describe('lexer_md fences', () => {
 
 	test('a line whose backticks close on it is not a fence', () => {
 		assert.deepEqual(picked('```js```\n\n# after', ['fenced_code', 'inline_code', 'heading']), [
-			['inline_code', '`js`'],
+			['inline_code', '```js```'],
 			['heading', '# after']
 		]);
 		assert.deepEqual(picked('```ts a`b\n# after', ['fenced_code', 'heading']), [
@@ -177,13 +177,111 @@ describe('lexer_md inline', () => {
 		assert.deepEqual(picked('snake_case_name and _real_', ['italic']), [['italic', '_real_']]);
 	});
 
-	test('inline code is line-bounded and non-empty', () => {
+	test('inline code is non-empty', () => {
 		assert.deepEqual(picked('a `b` c', ['inline_code', 'content']), [
 			['inline_code', '`b`'],
 			['content', 'b']
 		]);
 		assert.deepEqual(picked('not `` empty', ['inline_code']), []);
-		assert.deepEqual(picked('not `multi\nline`', ['inline_code']), []);
+	});
+
+	test('a code span closes at a run of as many backticks', () => {
+		const types = ['inline_code', 'content', 'punctuation'];
+		assert.deepEqual(picked('a ``b`c`` d', types), [
+			['inline_code', '``b`c``'],
+			['punctuation', '``'],
+			['content', 'b`c'],
+			['punctuation', '``']
+		]);
+		assert.deepEqual(picked('```js``` and `x`', ['inline_code']), [
+			['inline_code', '```js```'],
+			['inline_code', '`x`']
+		]);
+		// one with no closing run is text, and hides no span after it
+		assert.deepEqual(picked('a ``b `c` d', ['inline_code']), [['inline_code', '`c`']]);
+	});
+
+	test('an escaped backtick opens no code span', () => {
+		assert.deepEqual(picked('a \\`b` c', ['inline_code']), []);
+		assert.deepEqual(picked('a \\\\`b` c', ['inline_code']), [['inline_code', '`b`']]);
+		assert.deepEqual(picked('a `b\\` c', ['inline_code']), [['inline_code', '`b\\`']]);
+	});
+
+	test('a code span crosses the lines of its paragraph', () => {
+		assert.deepEqual(picked('a `b\nc` d `e` f', ['inline_code']), [
+			['inline_code', '`b\nc`'],
+			['inline_code', '`e`']
+		]);
+		assert.deepEqual(picked('a `b\nc\nd` *e*', ['inline_code', 'italic']), [
+			['inline_code', '`b\nc\nd`'],
+			['italic', '*e*']
+		]);
+		for (const next of [
+			'\n',
+			' \n',
+			'# h\n',
+			'> q\n',
+			'- l\n',
+			'+ l\n',
+			'1. l\n',
+			'---\n',
+			'```\n```\n',
+			'  ```\n',
+			'~~~\n'
+		]) {
+			const spans = picked(`a \`b\n${next}c\` d`, ['inline_code']);
+			assert.deepEqual(spans, [], JSON.stringify(next));
+		}
+		// a heading and a table row are one line
+		assert.deepEqual(picked('# a `b\nc` d', ['inline_code']), []);
+		assert.deepEqual(picked('| a `b |\n| c` d |', ['inline_code']), []);
+	});
+
+	test('a code span that crosses lines in a container has a token per line', () => {
+		const types = ['list', 'blockquote', 'inline_code'];
+		assert.deepEqual(picked('- see `a\n  b` and `c`', types), [
+			['list', '- see `a'],
+			['inline_code', '`a'],
+			['inline_code', 'b`'],
+			['inline_code', '`c`']
+		]);
+		assert.deepEqual(picked('> see `a\n> b\n> c` and `d`', types), [
+			['blockquote', '> see `a'],
+			['inline_code', '`a'],
+			['blockquote', '> b'],
+			['inline_code', 'b'],
+			['blockquote', '> c` and `d`'],
+			['inline_code', 'c`'],
+			['inline_code', '`d`']
+		]);
+		// an item or a bare `>` ends the paragraph
+		assert.deepEqual(picked('- a `b\n- c` d', ['inline_code']), []);
+		assert.deepEqual(picked('> a `b\n>\n> c` d', ['inline_code']), []);
+	});
+
+	test('a stray backtick in a fence that is not lexed as one stays on its line', () => {
+		for (const text of [
+			'- a\n\n  ```sh\n  echo `a\n  echo b`\n  ```\n',
+			'~~~\necho `a\necho b`\n~~~\n',
+			'> ```\n> echo `a\n> echo b`\n> ```\n'
+		]) {
+			assert.deepEqual(picked(text, ['inline_code']), [], text);
+			assert.deepEqual(picked(`${text}\na \`b\nc\` d`, ['inline_code']), [
+				['inline_code', '`b\nc`']
+			]);
+		}
+		// one left open hides no fence at the start of a line
+		assert.deepEqual(picked('  ```\na\n\n```ts\nlet b;\n```', ['keyword']), [['keyword', 'let']]);
+	});
+
+	test('emphasis closes outside code spans', () => {
+		assert.deepEqual(picked('*a `b*` c* `d`', ['italic', 'inline_code']), [
+			['italic', '*a `b*` c*'],
+			['inline_code', '`d`']
+		]);
+		assert.deepEqual(picked('*a `b*` c', ['italic', 'inline_code']), [['inline_code', '`b*`']]);
+		assert.deepEqual(picked('**a `**` b**', ['bold']), [['bold', '**a `**` b**']]);
+		assert.deepEqual(picked('_a `b_ c', ['italic']), [['italic', '_a `b_']]);
 	});
 
 	test('links', () => {

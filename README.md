@@ -152,7 +152,7 @@ Registered by default in `syntax_styler_global`:
 - [`md`](src/lib/lexer_md.ts) (`markdown`)
 - [`ts`](src/lib/lexer_ts.ts) (`typescript`, `js`, `javascript` — JS is a syntactic subset)
 - [`css`](src/lib/lexer_css.ts)
-- [`json`](src/lib/lexer_json.ts) — accepts comments (JSONC)
+- [`json`](src/lib/lexer_json.ts) (`jsonc` — both accept comments)
 - [`sh`](src/lib/lexer_bash.ts) (`bash`, `shell` — the POSIX/bash family)
 - [`rust`](src/lib/lexer_rust.ts) (`rs`)
 - `plaintext` — escapes the text and styles nothing; every `SyntaxStyler` registers it

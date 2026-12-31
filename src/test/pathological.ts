@@ -407,5 +407,44 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'css_url_escapes',
 		lang: 'css',
 		generate: (size) => repeat_to_size('a{b:url(\\)', size)
+	},
+	{
+		// a code span and an emphasis per list item that nothing closes
+		name: 'md_code_span_open_per_item',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- *a `b\n', size)
+	},
+	{
+		// the same per paragraph, with runs of two lengths
+		name: 'md_code_span_open_per_paragraph',
+		lang: 'md',
+		generate: (size) => repeat_to_size('_a `b ``c\n\n', size)
+	},
+	{
+		// a run of each length, which each search the one long paragraph after them for
+		// another as long, up to the longest that can open a span
+		name: 'md_code_span_lengths',
+		lang: 'md',
+		generate: (size) =>
+			Array.from({ length: 200 }, (_, n) => '`'.repeat(n + 1) + 'a ').join('') +
+			repeat_to_size('b\n', size)
+	},
+	{
+		// one span over the whole text, opened in a list item
+		name: 'md_code_span_far_close',
+		lang: 'md',
+		generate: (size) => '- `' + repeat_to_size('*a\n', size) + '`'
+	},
+	{
+		// one span with a token for each line of a blockquote
+		name: 'md_code_span_quoted_lines',
+		lang: 'md',
+		generate: (size) => '> `' + repeat_to_size('a\n> ', size) + '`'
+	},
+	{
+		// backslashes to count before each backtick
+		name: 'md_escaped_backticks',
+		lang: 'md',
+		generate: (size) => repeat_to_size('\\\\\\`', size)
 	}
 ];

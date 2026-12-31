@@ -1,21 +1,21 @@
 === STATS ===
-Sample length: 2887 characters
-Total tokens: 546
+Sample length: 3042 characters
+Total tokens: 569
 
 Token types (50 unique):
-  punctuation: 227
+  punctuation: 238
   tag: 58
   code_fence: 34
   heading: 23
   operator: 22
   fenced_code: 17
+  inline_code: 13
+  content: 13
   keyword: 12
+  list: 10
   number: 10
-  list: 9
-  inline_code: 8
-  content: 8
+  italic: 8
   bold: 7
-  italic: 7
   lang_ts: 7
   type_annotation: 7
   type: 7
@@ -487,117 +487,140 @@ Token types (50 unique):
 2091-2092  punctuation               (
 2092-2111  url                       https://example.com
 2111-2112  punctuation               )
-2244-2340  fenced_code               ```\n\nEmpty fence above.\n\n```unknownlang\nPlain text for unknown language.\nconst variable = 2;\n```
-2244-2247  code_fence                ```
-2337-2340  code_fence                ```
-2367-2551  fenced_code               `````md\nwith `five` fences\n````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````\nanother `four`\n````ts\nconst a = '5';\n````\nending `five`\n`````
-2367-2374  code_fence                `````md
-2374-2546  lang_md                   \nwith `five` fences\n````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````\nanother `four`\n````ts\nconst a = '5';\n````\nending `five`\n
-2380-2386  inline_code               `five`
-2380-2381  punctuation               `
-2381-2385  content                   five
-2385-2386  punctuation               `
-2394-2489  fenced_code               ````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````
-2394-2400  code_fence                ````md
-2400-2485  lang_md                   \nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n
-2406-2412  inline_code               `four`
-2406-2407  punctuation               `
-2407-2411  content                   four
-2411-2412  punctuation               `
-2420-2470  fenced_code               ```html\n<style>\n\tbody { color: red; }\n</style>\n```
-2420-2427  code_fence                ```html
-2427-2467  lang_markup               \n<style>\n\tbody { color: red; }\n</style>\n
-2428-2435  tag                       <style>
-2428-2434  tag                       <style
-2428-2429  punctuation               <
-2434-2435  punctuation               >
-2435-2458  style                     \n\tbody { color: red; }\n
-2435-2458  lang_css                  \n\tbody { color: red; }\n
-2437-2441  selector                  body
-2442-2443  punctuation               {
-2444-2449  property                  color
-2449-2450  punctuation               :
-2454-2455  punctuation               ;
-2456-2457  punctuation               }
-2458-2466  tag                       </style>
-2458-2465  tag                       </style
-2458-2460  punctuation               </
-2465-2466  punctuation               >
-2467-2470  code_fence                ```
-2478-2484  inline_code               `four`
-2478-2479  punctuation               `
-2479-2483  content                   four
-2483-2484  punctuation               `
-2485-2489  code_fence                ````
-2498-2504  inline_code               `four`
-2498-2499  punctuation               `
-2499-2503  content                   four
-2503-2504  punctuation               `
-2505-2531  fenced_code               ````ts\nconst a = '5';\n````
-2505-2511  code_fence                ````ts
-2511-2527  lang_ts                   \nconst a = '5';\n
-2512-2517  keyword                   const
-2520-2521  operator                  =
-2522-2525  string                    '5'
-2525-2526  punctuation               ;
-2527-2531  code_fence                ````
-2539-2545  inline_code               `five`
-2539-2540  punctuation               `
-2540-2544  content                   five
-2544-2545  punctuation               `
-2546-2551  code_fence                `````
-2553-2568  heading                   ## HTML Support
-2553-2555  punctuation               ##
-2625-2648  tag                       <div class="container">
-2625-2629  tag                       <div
-2625-2626  punctuation               <
-2630-2635  attr_name                 class
-2635-2647  attr_value                ="container"
-2635-2636  punctuation               =
-2636-2637  punctuation               "
-2646-2647  punctuation               "
-2647-2648  punctuation               >
-2650-2653  tag                       <p>
-2650-2652  tag                       <p
-2650-2651  punctuation               <
-2652-2653  punctuation               >
-2666-2674  tag                       <strong>
-2666-2673  tag                       <strong
-2666-2667  punctuation               <
-2673-2674  punctuation               >
-2680-2689  tag                       </strong>
-2680-2688  tag                       </strong
-2680-2682  punctuation               </
-2688-2689  punctuation               >
-2700-2704  tag                       </p>
-2700-2703  tag                       </p
-2700-2702  punctuation               </
-2703-2704  punctuation               >
-2705-2711  tag                       </div>
-2705-2710  tag                       </div
-2705-2707  punctuation               </
-2710-2711  punctuation               >
-2715-2723  tag                       <script>
-2715-2722  tag                       <script
-2715-2716  punctuation               <
-2722-2723  punctuation               >
-2770-2778  inline_code               `a <- b`
-2770-2771  punctuation               `
-2771-2777  content                   a <- b
-2777-2778  punctuation               `
-2829-2834  tag                       <div>
-2829-2833  tag                       <div
-2829-2830  punctuation               <
-2833-2834  punctuation               >
-2836-2878  fenced_code               ```ts\nconst example = 'embedded code';\n```
-2836-2841  code_fence                ```ts
-2841-2875  lang_ts                   \nconst example = 'embedded code';\n
-2842-2847  keyword                   const
-2856-2857  operator                  =
-2858-2873  string                    'embedded code'
-2873-2874  punctuation               ;
-2875-2878  code_fence                ```
-2880-2886  tag                       </div>
-2880-2885  tag                       </div
-2880-2882  punctuation               </
-2885-2886  punctuation               >
+2234-2246  inline_code               `multi\nline`
+2234-2235  punctuation               `
+2235-2245  content                   multi\nline
+2245-2246  punctuation               `
+2265-2272  inline_code               ``a`b``
+2265-2267  punctuation               ``
+2267-2270  content                   a`b
+2270-2272  punctuation               ``
+2283-2313  italic                    _a `delimiter_` from emphasis_
+2283-2284  punctuation               _
+2312-2313  punctuation               _
+2316-2332  list                      - in a list `too
+2316-2317  punctuation               -
+2328-2332  inline_code               `too
+2328-2329  punctuation               `
+2329-2332  content                   too
+2335-2340  inline_code               here`
+2335-2339  content                   here
+2339-2340  punctuation               `
+2346-2353  inline_code               `after`
+2346-2347  punctuation               `
+2347-2352  content                   after
+2352-2353  punctuation               `
+2399-2495  fenced_code               ```\n\nEmpty fence above.\n\n```unknownlang\nPlain text for unknown language.\nconst variable = 2;\n```
+2399-2402  code_fence                ```
+2492-2495  code_fence                ```
+2522-2706  fenced_code               `````md\nwith `five` fences\n````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````\nanother `four`\n````ts\nconst a = '5';\n````\nending `five`\n`````
+2522-2529  code_fence                `````md
+2529-2701  lang_md                   \nwith `five` fences\n````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````\nanother `four`\n````ts\nconst a = '5';\n````\nending `five`\n
+2535-2541  inline_code               `five`
+2535-2536  punctuation               `
+2536-2540  content                   five
+2540-2541  punctuation               `
+2549-2644  fenced_code               ````md\nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n````
+2549-2555  code_fence                ````md
+2555-2640  lang_md                   \nwith `four` fences\n```html\n<style>\n\tbody { color: red; }\n</style>\n```\nending `four`\n
+2561-2567  inline_code               `four`
+2561-2562  punctuation               `
+2562-2566  content                   four
+2566-2567  punctuation               `
+2575-2625  fenced_code               ```html\n<style>\n\tbody { color: red; }\n</style>\n```
+2575-2582  code_fence                ```html
+2582-2622  lang_markup               \n<style>\n\tbody { color: red; }\n</style>\n
+2583-2590  tag                       <style>
+2583-2589  tag                       <style
+2583-2584  punctuation               <
+2589-2590  punctuation               >
+2590-2613  style                     \n\tbody { color: red; }\n
+2590-2613  lang_css                  \n\tbody { color: red; }\n
+2592-2596  selector                  body
+2597-2598  punctuation               {
+2599-2604  property                  color
+2604-2605  punctuation               :
+2609-2610  punctuation               ;
+2611-2612  punctuation               }
+2613-2621  tag                       </style>
+2613-2620  tag                       </style
+2613-2615  punctuation               </
+2620-2621  punctuation               >
+2622-2625  code_fence                ```
+2633-2639  inline_code               `four`
+2633-2634  punctuation               `
+2634-2638  content                   four
+2638-2639  punctuation               `
+2640-2644  code_fence                ````
+2653-2659  inline_code               `four`
+2653-2654  punctuation               `
+2654-2658  content                   four
+2658-2659  punctuation               `
+2660-2686  fenced_code               ````ts\nconst a = '5';\n````
+2660-2666  code_fence                ````ts
+2666-2682  lang_ts                   \nconst a = '5';\n
+2667-2672  keyword                   const
+2675-2676  operator                  =
+2677-2680  string                    '5'
+2680-2681  punctuation               ;
+2682-2686  code_fence                ````
+2694-2700  inline_code               `five`
+2694-2695  punctuation               `
+2695-2699  content                   five
+2699-2700  punctuation               `
+2701-2706  code_fence                `````
+2708-2723  heading                   ## HTML Support
+2708-2710  punctuation               ##
+2780-2803  tag                       <div class="container">
+2780-2784  tag                       <div
+2780-2781  punctuation               <
+2785-2790  attr_name                 class
+2790-2802  attr_value                ="container"
+2790-2791  punctuation               =
+2791-2792  punctuation               "
+2801-2802  punctuation               "
+2802-2803  punctuation               >
+2805-2808  tag                       <p>
+2805-2807  tag                       <p
+2805-2806  punctuation               <
+2807-2808  punctuation               >
+2821-2829  tag                       <strong>
+2821-2828  tag                       <strong
+2821-2822  punctuation               <
+2828-2829  punctuation               >
+2835-2844  tag                       </strong>
+2835-2843  tag                       </strong
+2835-2837  punctuation               </
+2843-2844  punctuation               >
+2855-2859  tag                       </p>
+2855-2858  tag                       </p
+2855-2857  punctuation               </
+2858-2859  punctuation               >
+2860-2866  tag                       </div>
+2860-2865  tag                       </div
+2860-2862  punctuation               </
+2865-2866  punctuation               >
+2870-2878  tag                       <script>
+2870-2877  tag                       <script
+2870-2871  punctuation               <
+2877-2878  punctuation               >
+2925-2933  inline_code               `a <- b`
+2925-2926  punctuation               `
+2926-2932  content                   a <- b
+2932-2933  punctuation               `
+2984-2989  tag                       <div>
+2984-2988  tag                       <div
+2984-2985  punctuation               <
+2988-2989  punctuation               >
+2991-3033  fenced_code               ```ts\nconst example = 'embedded code';\n```
+2991-2996  code_fence                ```ts
+2996-3030  lang_ts                   \nconst example = 'embedded code';\n
+2997-3002  keyword                   const
+3011-3012  operator                  =
+3013-3028  string                    'embedded code'
+3028-3029  punctuation               ;
+3030-3033  code_fence                ```
+3035-3041  tag                       </div>
+3035-3040  tag                       </div
+3035-3037  punctuation               </
+3040-3041  punctuation               >
