@@ -452,5 +452,17 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'bash_for_in_names',
 		lang: 'sh',
 		generate: (size) => repeat_to_size('for in \\in in case do in\n', size)
+	},
+	{
+		// an escaped backtick splits each run, so every opener has a length that no later run has
+		name: 'md_code_span_split_runs',
+		lang: 'md',
+		generate: (size) => repeat_to_size('```\\', size)
+	},
+	{
+		// the same over the lines of a paragraph, with an emphasis that looks ahead over them
+		name: 'md_code_span_split_runs_lines',
+		lang: 'md',
+		generate: (size) => repeat_to_size('*a \\```\n', size)
 	}
 ];

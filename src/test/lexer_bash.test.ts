@@ -46,6 +46,10 @@ describe('lexer_bash words', () => {
 			['$ cd a\n$ npm test', 'cd'],
 			// a leading assignment
 			['A=1 B+=cd cd a', 'cd'],
+			['a[0]=test cd a', 'cd'],
+			// a process substitution is an argument
+			['a <(cd b) time', 'cd'],
+			['a <(cd b | (cd c)) time', 'cd cd'],
 			['A="$x" cd test', 'cd'],
 			['A=$(pwd) cd test', 'pwd cd'],
 			['a=test', ''],
@@ -70,6 +74,8 @@ describe('lexer_bash words', () => {
 			['for x do cd; done', 'for do cd done'],
 			['for x\nin test\ndo cd\ndone', 'for in do cd done'],
 			['for ((i = 0; time < 1; i++)) do cd; done', 'for do cd done'],
+			['for ((;;)) { cd a; }\na foo in b', 'for cd'],
+			['function my-func { cd a; }', 'function cd'],
 			['select x in cd; do break; done', 'select in do break done'],
 			['if (cd a) then cd b; fi', 'if cd then cd fi'],
 			['if [[ a && cd || test ]] then cd; fi', 'if then cd fi'],
@@ -92,6 +98,7 @@ describe('lexer_bash words', () => {
 			assert.strictEqual(words(text), expected, text);
 		}
 		assert.deepEqual(picked('function cd { a; }', ['function']), [['function', 'cd']]);
+		assert.deepEqual(picked('function a-b.c() { a; }', ['function']), [['function', 'a-b.c']]);
 	});
 
 	test('keywords, builtins, and booleans are whole words', () => {

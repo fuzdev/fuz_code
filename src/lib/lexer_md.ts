@@ -28,13 +28,12 @@ import {
  * list item starts at column 0, a list item has a `-` or `*` marker, and a fence
  * is backticks. Ordered lists, `~~~` fences, setext headings, indented code,
  * tables, `<https://…>` autolinks, and backslash escapes other than of a backtick
- * aren't recognized. Their
- * lines lex like any others: a `# comment` in a `~~~` fence is a heading, and the
- * `---` under a setext heading is an `hr`.
+ * aren't recognized. Their lines lex like any others: a `# comment` in a `~~~` fence is
+ * a heading, and the `---` under a setext heading is an `hr`.
  *
  * Inline constructs end within their line, except raw markup in a paragraph, and code
- * spans, which end within their paragraph. A span that opens in a list item or a
- * blockquote and closes on a later line is one `inline_code` per line. A
+ * spans, which end within their paragraph. One that crosses the end of a list item's or
+ * a blockquote's line has a separate `inline_code` from there on. A
  * `<script>`, `<style>`, `<textarea>`, or `<title>` takes the content up to its closing
  * tag only where it starts its line. After other text it's a tag alone. The
  * inside of emphasis or a link's text isn't scanned for more of them, so a link in
@@ -210,8 +209,8 @@ const skip_line_markers = (text: string, ls: number, le: number): number => {
 /**
  * Whether the line `[ls, le)` can't continue the paragraph before it, by its `kind` and
  * by the markers of the blocks that otherwise lex as text: numbered items, `+` items,
- * indented fences, and `~~~` fences. `quoted` is for a paragraph in a blockquote, whose
- * lines can each have the `>`.
+ * indented fences, `~~~` fences, the `===` under a heading, and empty headings. `quoted`
+ * is for a paragraph in a blockquote, whose lines can each have the `>`.
  */
 const ends_md_paragraph = (
 	text: string,
@@ -227,7 +226,25 @@ const ends_md_paragraph = (
 		i = skip_line_space(text, i + 1, le);
 		if (i === le) return true;
 	}
-	return skip_line_markers(text, i, le) !== i || is_any_fence_open(text, i, le);
+	return (
+		skip_line_markers(text, i, le) !== i ||
+		is_any_fence_open(text, i, le) ||
+		is_run_line(text, i, le, 61, le) || // ===
+		is_run_line(text, i, le, 35, i + 6) // a heading with no text
+	);
+};
+
+/** Whether the line from `i` is a run of `code` that ends by `max_end`, and then only blanks. */
+const is_run_line = (
+	text: string,
+	i: number,
+	le: number,
+	code: number,
+	max_end: number
+): boolean => {
+	if (i >= le || text.charCodeAt(i) !== code) return false;
+	const run_end = scan_run(text, i, le, code);
+	return run_end <= max_end && skip_line_space(text, run_end, le) === le;
 };
 
 /** Whether `i` starts a run of three or more backticks or tildes that can open a fence. */
@@ -250,8 +267,8 @@ const is_escaped = (text: string, i: number, from: number): boolean => {
 
 /**
  * The longest run of backticks that can open a code span. A run that has no closing one
- * scans the rest of its paragraph for it, once per length, since no other run of that
- * length follows. So the cap is what bounds a paragraph's scans.
+ * scans the rest of its paragraph for it, once per length, since `MdScanCache` keeps what
+ * was searched. So the cap is what bounds a paragraph's scans.
  */
 const MAX_CODE_SPAN_RUN = 32;
 
@@ -270,24 +287,32 @@ const find_code_span_close = (
 ): number => {
 	const len = run_end - i;
 	if (len > MAX_CODE_SPAN_RUN) return -1;
+	const { unclosed_from, unclosed_to } = cache;
+	if (run_end >= unclosed_from[len]! && line_end <= unclosed_to[len]!) return -1;
 	let limit = line_end;
 	let j = run_end;
 	while (true) {
 		j = text.indexOf('`', j);
-		if (j === -1) return -1;
+		if (j === -1) {
+			limit = end;
+			break;
+		}
 		if (j >= limit) {
 			// the rest of the paragraph matters only to a span that its line doesn't close
-			if (limit !== line_end || !cache.wraps) return -1;
+			if (limit !== line_end || !cache.wraps) break;
 			if (cache.paragraph_end < line_end) {
 				cache.paragraph_end = scan_md_paragraph(text, line_end, end, cache.quoted);
 			}
 			limit = cache.paragraph_end;
-			if (j >= limit) return -1;
+			if (j >= limit) break;
 		}
 		const close_end = scan_run(text, j, limit, 96);
 		if (close_end - j === len) return j;
 		j = close_end;
 	}
+	unclosed_from[len] = run_end;
+	unclosed_to[len] = limit;
+	return -1;
 };
 
 /** Returns the end of the last line of the paragraph that has a line ending at `le`. */
@@ -407,6 +432,13 @@ interface MdScanCache {
 	 * line's end. Found when a code span needs it.
 	 */
 	paragraph_end: number;
+	/**
+	 * By length, where the last search for a closing run that found none started, and where it
+	 * ended, which is the end of the line, the paragraph, or the text. An escaped backtick
+	 * splits a run, so many openers can have a length that no later run has.
+	 */
+	unclosed_from: Int32Array;
+	unclosed_to: Int32Array;
 	/** Whether a code span on the line can close on a later one. */
 	wraps: boolean;
 	/** Whether the line's paragraph is in a blockquote. */
@@ -755,6 +787,8 @@ const lex_md = (l: Lexer): void => {
 		rparen: -1,
 		backtick: -1,
 		paragraph_end: -1,
+		unclosed_from: new Int32Array(MAX_CODE_SPAN_RUN + 1),
+		unclosed_to: new Int32Array(MAX_CODE_SPAN_RUN + 1).fill(-1),
 		wraps: false,
 		quoted: false,
 		span_close: -1,

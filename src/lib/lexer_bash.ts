@@ -148,7 +148,7 @@ const is_metachar = (c: number): boolean =>
 	c === 60 || // <
 	c === 62; // >
 
-/** Whether `c` before a `|` or `&` makes it part of a redirect: `>|`, `>&`, or `<&`. */
+/** Whether `c` is a `<` or `>`, which a `|`, `&`, or `(` after it continues: `>|`, `>&`, `<(`. */
 const is_redirect_end = (c: number): boolean => c === 62 || c === 60;
 
 /** Whether `c` right before a `(` opens an extglob pattern, such as `@(a|b)`. */
@@ -335,6 +335,8 @@ interface BashFrame {
 	clause: number;
 	/** The end of that keyword. The word after it is a name, even `in`. */
 	clause_start: number;
+	/** Paren depth in a process substitution, `<(…)` or `>(…)`, which is an argument. */
+	proc: number;
 	/** Inside the parens of an array, `a=(…)`, whose words are all values. */
 	array: boolean;
 	/**
@@ -404,6 +406,7 @@ const create_bash_frame = (): BashFrame => ({
 	place: P_COMMAND,
 	clause: 0,
 	clause_start: 0,
+	proc: 0,
 	array: false,
 	joined: -1,
 	pending: [],
@@ -444,6 +447,7 @@ const mac_push_window = (
 	f.place = ret === R_ARITH ? P_ARG : P_COMMAND;
 	f.clause = 0;
 	f.clause_start = 0;
+	f.proc = 0;
 	f.array = false;
 	f.joined = -1;
 	f.pending_idx = 0;
@@ -670,6 +674,10 @@ const is_word_end = (text: string, i: number, to: number): boolean => {
 	}
 	return is_space(c) || is_metachar(c);
 };
+
+/** Whether `c` ends the name after `function`: a blank, a metacharacter, or quoting. */
+const is_function_name_end = (c: number): boolean =>
+	is_space(c) || is_metachar(c) || c === 34 || c === 36 || c === 39 || c === 92 || c === 96;
 
 /**
  * Whether an operator at the scan position separates commands. In arithmetic, `[[ … ]]`, an
@@ -968,6 +976,8 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				continue;
 			}
 			if (fn) {
+				// the name is the whole word: `my-func`
+				while (wend < to && !is_function_name_end(text.charCodeAt(wend))) wend++;
 				l.leaf(T_FUNCTION, i, wend);
 				place = P_CLOSED; // its body follows
 				i = wend;
@@ -982,10 +992,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			const word = WORD_INDEX.find(text, i, wend);
 			const kind = word & KIND_MASK;
 			if (kind === 0 || !is_word_end(text, wend, to)) {
-				// `a=b` or `a+=b` before a command
+				// `a=b`, `a+=b`, or `a[0]=b` before a command
 				if (word_place === P_COMMAND) {
 					const e = text.charCodeAt(wend) === 43 ? wend + 1 : wend;
-					if (text.charCodeAt(e) === 61) place = P_VALUE;
+					if (text.charCodeAt(e) === 61 || text.charCodeAt(wend) === 91) place = P_VALUE;
 				}
 			} else if (kind === K_BOOLEAN) {
 				if (is_word_start(text, i) || text.charCodeAt(i - 1) === 61) l.leaf(T_BOOLEAN, i, wend);
@@ -1135,18 +1145,23 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					if (place <= P_CLOSED) place = P_ARG;
 				} else if (place !== P_PATTERN && separates_commands(frame)) {
 					place = P_COMMAND;
+					if (frame.proc > 0 || is_redirect_end(text.charCodeAt(i - 1))) frame.proc++;
 				}
 			} else if (c === 41) {
 				if (frame.array) {
 					if (frame.glob === 0 && i + 1 !== joined) frame.array = false;
 				} else if (separates_commands(frame) && i + 1 !== joined) {
-					place = place === P_PATTERN ? P_COMMAND : P_CLOSED;
+					if (place === P_PATTERN) place = P_COMMAND;
+					else if (frame.proc > 0 && --frame.proc === 0) place = P_ARG;
+					else place = P_CLOSED;
 				}
 			} else if (place <= P_CLOSED) {
 				// a `{` before a blank opens a group, and a `}` closes one
 				if (c === 125) place = P_CLOSED;
-				else if (c === 123 && is_space(text.charCodeAt(i + 1))) place = P_COMMAND;
-				else if (c !== 93 || place !== P_CLOSED) place = P_ARG; // not the end of a `]]`
+				else if (c === 123 && is_space(text.charCodeAt(i + 1))) {
+					place = P_COMMAND;
+					frame.clause = 0; // the body of a `for ((…))` can be a group
+				} else if (c !== 93 || place !== P_CLOSED) place = P_ARG; // not the end of a `]]`
 			}
 			// the blanks tell the keywords from the `[[:space:]]` of a regex
 			if (c === 91 && text.charCodeAt(i + 1) === 91) {

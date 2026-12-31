@@ -201,6 +201,13 @@ describe('lexer_md inline', () => {
 		assert.deepEqual(picked('a ``b `c` d', ['inline_code']), [['inline_code', '`c`']]);
 	});
 
+	test('an escaped backtick splits a run', () => {
+		// the opener is the run of two after the escaped one
+		assert.deepEqual(picked('\\```a``b``` c', ['inline_code']), [['inline_code', '``a``']]);
+		// a failed search for a length holds only from where it started
+		assert.deepEqual(picked('*a \\``b *c* `d` e', ['inline_code']), [['inline_code', '`b *c* `']]);
+	});
+
 	test('an escaped backtick opens no code span', () => {
 		assert.deepEqual(picked('a \\`b` c', ['inline_code']), []);
 		assert.deepEqual(picked('a \\\\`b` c', ['inline_code']), [['inline_code', '`b`']]);
@@ -227,7 +234,9 @@ describe('lexer_md inline', () => {
 			'---\n',
 			'```\n```\n',
 			'  ```\n',
-			'~~~\n'
+			'~~~\n',
+			'===\n',
+			'#\n'
 		]) {
 			const spans = picked(`a \`b\n${next}c\` d`, ['inline_code']);
 			assert.deepEqual(spans, [], JSON.stringify(next));
