@@ -112,6 +112,17 @@ describe('lexer_markup tags', () => {
 		assert.deepEqual(tokens_of('</>'), []);
 	});
 
+	test('an HTML tag name starts with an ASCII letter', () => {
+		for (const text of ['<- a', '<_a>', '<é>', '</-a>', 'a <= b', '<"a">']) {
+			assert.deepEqual(tokens_of(text), [], text);
+		}
+		// XML names can start with a `_` or a letter past ASCII
+		for (const text of ['<_a>', '<é>']) {
+			const lexed = syntax_styler_global.lex(text, 'xml');
+			assert.isAbove(syntax_events_to_tokens(lexed).length, 0, text);
+		}
+	});
+
 	test('an unterminated tag extends to the end of the input', () => {
 		const text = '<div class="x';
 		const tokens = tokens_of(text);

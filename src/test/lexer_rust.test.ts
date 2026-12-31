@@ -351,6 +351,17 @@ describe('lexer_rust', () => {
 		]);
 	});
 
+	test('the `$` of a macro repetition is punctuation, not a call', () => {
+		const text = 'macro_rules! m { ($($x:expr),*) => { $(f($x);)* }; }';
+		assert.deepEqual(
+			tokens_of(text).filter(([type]) => type === 'function'),
+			[
+				['function', 'm'],
+				['function', 'f']
+			]
+		);
+	});
+
 	test('macro_rules! is a keyword and names the macro like a function', () => {
 		assert.deepEqual(tokens_of('macro_rules! vec2 {}'), [
 			['keyword', 'macro_rules!'],

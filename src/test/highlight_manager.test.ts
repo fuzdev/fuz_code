@@ -1,6 +1,9 @@
 import { test, assert, describe, beforeEach, afterEach } from 'vitest';
 import { HighlightManager, supports_css_highlight_api } from '#lib/highlight_manager.ts';
+import { highlight_priorities, type HighlightTokenName } from '#lib/highlight_priorities.ts';
 import { TokenTypeRegistry, type LexedSyntax } from '#lib/lexer.ts';
+import { syntax_styler_global } from '#lib/syntax_styler_global.ts';
+import { samples } from '#routes/samples/all.ts';
 import {
 	setup_mock_highlight_api,
 	restore_globals,
@@ -357,8 +360,51 @@ describe('range creation', () => {
 			build_lexed('const', [{ type: 'keyword', start: 0, end: 5 }])
 		);
 
-		// keyword has priority 2 according to highlight_priorities
-		assert.equal(CSS.highlights.get('token_keyword')!.priority, 2);
+		assert.equal(CSS.highlights.get('token_keyword')!.priority, highlight_priorities.token_keyword);
+	});
+
+	test('a styled token has no lower a priority than the ones it can be inside', () => {
+		// in HTML the innermost styled span colors the text, and among ranges the highest
+		// priority does. Two of one rule share a priority and a color
+		const colorless = ['token_bold', 'token_italic', 'token_strikethrough'];
+		for (const { lang, content } of Object.values(samples)) {
+			const { events, events_len, types } = syntax_styler_global.lex(content, lang);
+			// the open tokens, each as the name that colors it, its own or an alias
+			const stack: Array<HighlightTokenName | null> = [];
+			const priority_of = (name: HighlightTokenName | null): number =>
+				name === null ? 0 : highlight_priorities[name]!;
+			const check = (id: number, at: number): HighlightTokenName | null => {
+				const parent = stack.at(-1) ?? null;
+				const info = types.infos[id]!;
+				let own: HighlightTokenName | null = null;
+				for (const name of [info.name, ...info.aliases]) {
+					const token = `token_${name}` as HighlightTokenName;
+					if (highlight_priorities[token] === undefined || colorless.includes(token)) continue;
+					if (priority_of(token) > priority_of(own)) {
+						own = token;
+					}
+				}
+				if (own === null) return parent;
+				if (own !== parent) {
+					const where = `${lang}: ${own} in ${parent} at ${at}`;
+					assert.isAtLeast(priority_of(own), priority_of(parent), where);
+				}
+				return own;
+			};
+			for (let i = 0; i < events_len;) {
+				const id = events[i]!;
+				if (id > 0) {
+					check(id, events[i + 1]!);
+					i += 3;
+				} else if (id < 0) {
+					stack.push(check(-id, events[i + 1]!));
+					i += 2;
+				} else {
+					stack.pop();
+					i += 2;
+				}
+			}
+		}
 	});
 });
 

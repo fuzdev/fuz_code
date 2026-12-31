@@ -725,6 +725,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			if (next !== i + 1) {
 				if (i === joined || (text.charCodeAt(i - 1) !== 96 && !is_word_start(text, i)))
 					joined = next;
+				else prev_function_kw = fn; // the name can be on the next line
 				i = next;
 				continue;
 			}

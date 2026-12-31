@@ -84,8 +84,9 @@ streams HTML from it in one forward pass, wrapping spans in classes like
 - `lexer_markup.ts` is one scanner for HTML, XML and Svelte, and `lexer_md.ts`
   lexes raw markup with it, so a change to it can reach all four.
 - Look in `lexer.ts` for a scanning helper before writing one. Search ahead for a
-  char that may be missing with its `advance_probe`: a plain `indexOf` repeated
-  along the text is quadratic. The linearity suite checks only the inputs in
+  char that may be missing with its `advance_probe`, or `index_within` for a search
+  that must stop at the window's end: a plain `indexOf` repeated along the text is
+  quadratic. The linearity suite checks only the inputs in
   `src/test/pathological.ts`, so add one that stresses a new lookahead.
 - The next lex can overwrite a result's events; `copy_lexed_syntax(lexed)` keeps
   one past it (as `RangeHighlighting` and `DiffSide` do)
@@ -127,7 +128,8 @@ the old output until `gro build`. The samples page renders at runtime from
 
 - `highlight_priorities.gen.ts` → `highlight_priorities.ts` - the
   `HighlightTokenName` type and per-token priorities, from the
-  `::highlight(…)` rules in `theme_highlight.css` (rule order = priority)
+  `::highlight(…)` rules in `theme_highlight.css`: rule order, above the containers
+  its `CONTAINERS` lists. Add a token that is styled and can hold other styled ones there
 - `src/routes/samples/all.gen.ts` → `all.ts` - the fixture samples as
   `CodeSample` records for the docs site and internal benchmark
 

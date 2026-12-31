@@ -1,25 +1,25 @@
 === STATS ===
-Sample length: 2883 characters
-Total tokens: 628
+Sample length: 3525 characters
+Total tokens: 783
 
-Token types (27 unique):
-  punctuation: 195
-  operator: 94
-  keyword: 56
-  special_keyword: 48
-  builtin: 34
-  type_annotation: 28
-  type: 28
-  function: 26
+Token types (29 unique):
+  punctuation: 245
+  operator: 127
+  keyword: 77
+  special_keyword: 56
+  builtin: 38
+  type_annotation: 36
+  type: 36
+  function: 31
   string: 25
-  number: 14
-  class_name: 11
-  comment: 11
+  number: 19
+  type_name: 14
+  class_name: 13
+  comment: 12
   interpolation_punctuation: 8
-  type_name: 8
+  capitalized_identifier: 7
   template_punctuation: 6
-  capitalized_identifier: 6
-  boolean: 4
+  boolean: 5
   interpolation: 4
   regex_delimiter: 4
   decorator: 3
@@ -30,6 +30,8 @@ Token types (27 unique):
   regex: 2
   regex_source: 2
   regex_flags: 1
+  generic_function: 1
+  generic: 1
 
 === TOKENS ===
    0-5     keyword                   const
@@ -660,3 +662,158 @@ Token types (27 unique):
 2771-2772  punctuation               ;
 2774-2830  comment                   // string in comment should not be highlighted as string
 2831-2882  comment                   // const commented = "this string is in a comment";
+2884-2942  comment                   // contextual and reserved words as names, and as keywords
+2943-2948  keyword                   const
+2954-2955  operator                  =
+2956-2957  punctuation               {
+2962-2963  operator                  :
+2964-2965  number                    1
+2965-2966  punctuation               ,
+2974-2975  operator                  :
+2976-2977  punctuation               [
+2977-2978  number                    2
+2978-2979  punctuation               ,
+2980-2981  punctuation               {
+2983-2984  operator                  :
+2985-2989  boolean                   true
+2989-2992  punctuation               }],
+2997-2998  operator                  :
+2999-3000  number                    3
+3000-3002  punctuation               };
+3003-3006  special_keyword           for
+3007-3008  punctuation               (
+3008-3013  keyword                   const
+3019-3021  keyword                   of
+3022-3023  punctuation               [
+3027-3029  punctuation               ])
+3030-3034  function                  plus
+3034-3036  operator                  ?.
+3036-3037  punctuation               (
+3041-3042  punctuation               .
+3047-3048  punctuation               ,
+3053-3054  punctuation               .
+3058-3060  punctuation               );
+3062-3068  special_keyword           export
+3069-3076  special_keyword           default
+3077-3082  keyword                   class
+3083-3084  class_name                E
+3085-3092  keyword                   extends
+3093-3097  class_name                Base
+3098-3099  punctuation               {
+3101-3109  keyword                   accessor
+3116-3117  operator                  =
+3118-3119  number                    0
+3119-3120  punctuation               ;
+3122-3129  keyword                   declare
+3136-3144  type_annotation           : object
+3136-3137  operator                  :
+3138-3144  type                      object
+3138-3144  builtin                   object
+3144-3145  punctuation               ;
+3151-3152  operator                  ?
+3152-3153  punctuation               (
+3155-3163  type_annotation           : number
+3155-3156  operator                  :
+3157-3163  type                      number
+3157-3163  builtin                   number
+3163-3164  punctuation               )
+3164-3176  type_annotation           : Disposable
+3164-3165  operator                  :
+3166-3176  type                      Disposable
+3166-3176  type_name                 Disposable
+3176-3177  punctuation               ;
+3180-3188  keyword                   override
+3189-3204  function                  abstract_method
+3204-3206  punctuation               ()
+3206-3212  type_annotation           : void
+3206-3207  operator                  :
+3208-3212  type                      void
+3208-3212  keyword                   void
+3213-3214  punctuation               {
+3217-3222  keyword                   using
+3232-3233  operator                  =
+3234-3238  keyword                   this
+3238-3239  punctuation               .
+3239-3243  function                  open
+3243-3245  operator                  ?.
+3245-3246  punctuation               (
+3246-3250  keyword                   this
+3250-3251  punctuation               .
+3256-3258  punctuation               );
+3261-3267  special_keyword           switch
+3268-3269  punctuation               (
+3269-3273  keyword                   this
+3273-3274  punctuation               .
+3279-3280  punctuation               )
+3281-3282  punctuation               {
+3286-3293  special_keyword           default
+3293-3294  operator                  :
+3295-3296  punctuation               {
+3301-3306  keyword                   const
+3309-3326  type_annotation           : SomeType | null
+3309-3310  operator                  :
+3311-3326  type                      SomeType | null
+3311-3319  type_name                 SomeType
+3320-3321  operator                  |
+3322-3326  keyword                   null
+3327-3328  operator                  =
+3338-3339  operator                  ?
+3340-3344  keyword                   null
+3345-3346  operator                  :
+3347-3348  number                    1
+3348-3349  punctuation               ;
+3354-3358  keyword                   this
+3358-3359  punctuation               .
+3359-3364  function                  #load
+3364-3365  punctuation               (
+3365-3371  capitalized_identifier    String
+3371-3372  punctuation               (
+3374-3377  punctuation               ));
+3381-3382  punctuation               }
+3385-3386  punctuation               }
+3388-3389  punctuation               }
+3392-3397  keyword                   async
+3398-3406  generic_function          #load<T>
+3398-3403  function                  #load
+3403-3406  generic                   <T>
+3403-3404  operator                  <
+3404-3405  type_name                 T
+3405-3406  operator                  >
+3406-3407  punctuation               (
+3411-3419  type_annotation           : string
+3411-3412  operator                  :
+3413-3419  type                      string
+3413-3419  builtin                   string
+3419-3420  punctuation               ,
+3423-3424  operator                  ?
+3424-3456  type_annotation           : (value: unknown) => value is T
+3424-3425  operator                  :
+3426-3456  type                      (value: unknown) => value is T
+3426-3427  punctuation               (
+3432-3433  operator                  :
+3434-3441  builtin                   unknown
+3441-3442  punctuation               )
+3443-3445  operator                  =>
+3452-3454  keyword                   is
+3455-3456  type_name                 T
+3456-3457  punctuation               )
+3457-3476  type_annotation           : Promise<T | null>
+3457-3458  operator                  :
+3459-3476  type                      Promise<T | null>
+3459-3466  type_name                 Promise
+3466-3467  operator                  <
+3467-3468  type_name                 T
+3469-3470  operator                  |
+3471-3475  keyword                   null
+3475-3476  operator                  >
+3477-3478  punctuation               {
+3481-3487  special_keyword           return
+3491-3492  operator                  ?
+3493-3497  keyword                   null
+3498-3499  operator                  :
+3500-3505  special_keyword           await
+3506-3512  special_keyword           import
+3512-3513  punctuation               (
+3517-3519  punctuation               );
+3521-3522  punctuation               }
+3523-3524  punctuation               }

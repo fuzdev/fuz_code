@@ -84,7 +84,8 @@ for (const { name, lang, generate } of PATHOLOGICAL_CASES) {
 				`${name}: ${SCALE}x input took ${m.ratio.toFixed(1)}x time ` +
 					`(${(m.small * 1000).toFixed(0)}μs → ${(m.large * 1000).toFixed(0)}μs) — superlinear scaling`
 			);
-		});
+			// a loaded machine can take past the default, and the ratio should decide
+		}, 20_000);
 	});
 }
 

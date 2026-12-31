@@ -1,5 +1,6 @@
 import {
 	advance_probe,
+	index_within,
 	is_digit,
 	is_hex_digit,
 	is_ident,
@@ -90,30 +91,40 @@ const K_TYPE_WORD = 7; // `type` — import_type_keyword or keyword before ident
 const K_TS_COND = 8; // ts keyword before ident/`{`
 const K_BOOLEAN = 9;
 const K_NUMBER_WORD = 10; // NaN/Infinity
+const K_INFIX = 11; // `is`, `of`, `satisfies` — keyword between two operands
+const K_AS = 12; // `as` — the same, a special_keyword
+const K_FROM = 13; // special_keyword before a quote
+const K_MODIFIER = 14; // ts keyword before a member, a type, or a declaration
+const K_USING = 15; // keyword before the name it declares
 
 const WORDS: Map<string, number> = words_map(
 	[
 		K_KEYWORD,
-		'class const debugger delete enum extends function implements in instanceof interface let ' +
-			'new null of package private protected public static super this typeof undefined var void with'
+		'class const debugger delete enum extends function implements in instanceof let ' +
+			'new null package private protected public static super this typeof undefined var void with'
 	],
 	[
 		K_SPECIAL,
-		'as await break case catch continue default do else export finally for from if import ' +
+		'await break case catch continue default do else export finally for if import ' +
 			'return switch throw try while yield'
 	],
-	[K_TS, 'abstract declare is keyof readonly require satisfies'],
-	[K_TS_COND, 'asserts infer module namespace'],
+	[K_TS, 'keyof require'],
+	[K_TS_COND, 'asserts infer interface module namespace'],
 	[K_ASYNC, 'async'],
 	[K_GET_SET, 'get set'],
 	[K_ASSERT, 'assert'],
 	[K_TYPE_WORD, 'type'],
 	[K_BOOLEAN, 'true false'],
-	[K_NUMBER_WORD, 'NaN Infinity']
+	[K_NUMBER_WORD, 'NaN Infinity'],
+	[K_INFIX, 'is of satisfies'],
+	[K_AS, 'as'],
+	[K_FROM, 'from'],
+	[K_MODIFIER, 'abstract accessor declare override readonly'],
+	[K_USING, 'using']
 );
 
 // a word's value in `WORD_INDEX`: its kind in the low bits, `0` for a word that
-// is only a builtin or `unique`, and context flags above
+// is only a builtin, `object`, or `unique`, and context flags above
 const KIND_MASK = 15;
 const F_CLASS_CTX = 16; // puts the lexer in a class-name context for the next identifier
 const F_AS = 32; // the next identifier is a type assertion
@@ -128,6 +139,8 @@ const F_CASE = 1024; // the next `:` ends a `case`/`default` clause
 const F_CLASS_BODY = 2048; // the next `{` opens a class or interface body
 const F_TYPE_OP = 4096; // continues a type: after it comes another part of the type
 const F_TYPE_PREFIX = 8192; // starts a type: like `F_TYPE_OP`, but only where a type must follow
+const F_TYPE_ALONE = 16384; // a whole type by itself, so a `:` after it can be a conditional type's
+const F_TYPE_BUILTIN = 32768; // a builtin only in a type, since it's a common name elsewhere
 // the flags the keyword path acts on, tested as one
 const F_CTX = F_CLASS_CTX | F_AS | F_IMPORT | F_BLOCK_INTRO | F_CASE | F_CLASS_BODY;
 
@@ -140,11 +153,13 @@ for (const [flag, words] of [
 		F_BUILTIN,
 		'Array Function Promise any bigint boolean console never number string symbol unknown'
 	],
-	[F_BLOCK_INTRO, 'else try finally do'],
+	[F_BLOCK_INTRO, 'else try catch finally do static'],
 	[F_CASE, 'case default'],
 	[F_CLASS_BODY, 'class interface'],
 	[F_TYPE_OP, 'extends is in as'],
-	[F_TYPE_PREFIX, 'keyof typeof infer readonly asserts new abstract unique']
+	[F_TYPE_PREFIX, 'keyof typeof infer readonly asserts new abstract unique'],
+	[F_TYPE_ALONE, 'this null undefined void true false'],
+	[F_TYPE_BUILTIN, 'object']
 ] as const) {
 	for (const word of words.split(' ')) WORDS.set(word, (WORDS.get(word) ?? 0) | flag);
 }
@@ -171,7 +186,7 @@ const L_KIND_MASK = 7;
 const L_TERNARY = 8;
 
 // `TsFrame.flags`
-const FF_CASE = 1; // a `case`/`default` whose `:` hasn't come
+const FF_CASE = 1; // a `case`, or a `default` that ends a `case` list, whose `:` hasn't come
 const FF_CLASS_BODY = 2; // a `class`/`interface` whose body `{` hasn't come
 const FF_ALIAS = 4; // a `type` alias whose `=` hasn't come
 
@@ -487,10 +502,16 @@ const is_module_rename = (text: string, as_start: number, level: number): boolea
  * Whether what is before the `:` at `colon` can take a type annotation: a name
  * (optionally with `?` or `!`), or the end of a destructuring pattern. At
  * statement level (`statement`) the name must also follow a word or a comma on
- * its own line, as in `let x: T`, but not `else` or `do`. Reads the text backwards
- * so that the identifier path keeps no state for it.
+ * its own line, as in `let x: T`, but not `else` or `do`. In a class or interface body
+ * (`member`) it can be quoted. Reads the text backwards so that the identifier path keeps
+ * no state for it.
  */
-const is_annotated_name = (text: string, colon: number, statement: boolean): boolean => {
+const is_annotated_name = (
+	text: string,
+	colon: number,
+	statement: boolean,
+	member: boolean
+): boolean => {
 	let j = colon - 1;
 	while (j >= 0 && is_space(text.charCodeAt(j))) j--;
 	if (j < 0) return false;
@@ -499,6 +520,7 @@ const is_annotated_name = (text: string, colon: number, statement: boolean): boo
 	if (c === 63 || c === 33) c = text.charCodeAt(--j);
 	// `}: T`, `]: T`
 	if (c === 125 || c === 93) return true;
+	if (member && (c === 34 || c === 39)) return true;
 	if (!is_ident(c)) return false;
 	if (!statement) return true;
 	while (j >= 0 && is_ident(text.charCodeAt(j))) j--;
@@ -516,14 +538,93 @@ const is_annotated_name = (text: string, colon: number, statement: boolean): boo
 };
 
 /**
- * Whether the name after a `type` that ends at `type_end` is an alias's, with a `=`,
- * type parameters, or a comment after it. In `import {type A}` or `import type A from`
- * it isn't.
+ * Whether the name after a `type` that ends at `type_end` is an alias's, with a `=` or
+ * type parameters next after it, past any comments. In `import {type A}` or
+ * `import type A from` it isn't.
  */
 const is_alias_name = (text: string, type_end: number, end: number): boolean => {
-	const name_end = scan_ident(text, skip_space(text, type_end, end), end);
-	const c = text.charCodeAt(skip_space(text, name_end, end));
-	return c === 61 || c === 60 || c === 47;
+	let i = skip_space(text, scan_ident(text, skip_space(text, type_end, end), end), end);
+	while (i < end && text.charCodeAt(i) === 47) {
+		const c2 = text.charCodeAt(i + 1);
+		if (c2 === 47) {
+			i = scan_to_line_end(text, i, end);
+		} else if (c2 === 42) {
+			const close = index_within(text, '*/', i + 2, end);
+			if (close === -1) return false;
+			i = close + 2;
+		} else {
+			return false;
+		}
+		i = skip_space(text, i, end);
+	}
+	const c = i < end ? text.charCodeAt(i) : 0;
+	return c === 61 || c === 60;
+};
+
+/**
+ * Whether a name starts at `i` that isn't an infix word, as in `for (const type of a)`
+ * and `type as A`, where the word before it is itself a name.
+ */
+const is_operand_name = (text: string, i: number, end: number): boolean => {
+	if (i >= end || !is_ident_start(text.charCodeAt(i))) return false;
+	const c = text.charCodeAt(i);
+	const c2 = text.charCodeAt(i + 1);
+	const is_infix =
+		(c === 111 && c2 === 102) || // of
+		(c === 105 && (c2 === 110 || c2 === 115)) || // in, is
+		(c === 97 && c2 === 115); // as
+	if (!is_infix) return true;
+	if (is_ident(text.charCodeAt(i + 2))) return true;
+	// `type of = 1` declares an `of`
+	const next = text.charCodeAt(skip_space(text, i + 2, end));
+	return next === 61 || next === 60;
+};
+
+/** Whether a declared name starts at `i`: one with a `=`, a `:`, or an `of` after it. */
+const is_using_name = (text: string, i: number, end: number): boolean => {
+	if (!is_operand_name(text, i, end)) return false;
+	const next = skip_space(text, scan_ident(text, i, end), end);
+	const c = text.charCodeAt(next);
+	return (
+		(c === 61 && text.charCodeAt(next + 1) !== 61) ||
+		c === 58 ||
+		(text.startsWith('of', next) && !is_ident(text.charCodeAt(next + 2)))
+	);
+};
+
+/**
+ * Whether `as`, `is`, `of`, or `satisfies` is a name by the char at `next`, the next one
+ * after it past whitespace, which can't start its right operand. A `(` can, so then it's
+ * a call unless an operand is before it (`has_operand`).
+ */
+const is_infix_word_name = (text: string, next: number, has_operand: boolean): boolean => {
+	const c = text.charCodeAt(next);
+	return (
+		c === 44 || // ,
+		c === 41 || // )
+		c === 61 || // =
+		c === 46 || // .
+		c === 59 || // ;
+		c === 93 || // ]
+		c === 125 || // }
+		c === 63 || // ?
+		((c === 38 || c === 124) && text.charCodeAt(next + 1) === c) || // && ||
+		(c === 40 && !has_operand)
+	);
+};
+
+/**
+ * Whether the `(` at `i` in a type can open a parameter list: a `)`, a `...`, a pattern, or
+ * a name with a `:`, `?`, `,`, `=`, or `)` after it comes next. `(A)` stays ambiguous.
+ */
+const can_open_params = (text: string, i: number, end: number): boolean => {
+	const start = skip_space(text, i + 1, end);
+	const c = text.charCodeAt(start);
+	// a comment could hide anything
+	if (c === 41 || c === 46 || c === 123 || c === 91 || c === 47) return true;
+	if (start >= end || !is_ident_start(c)) return false;
+	const next = text.charCodeAt(skip_space(text, scan_ident(text, start, end), end));
+	return next === 58 || next === 63 || next === 44 || next === 61 || next === 41 || next === 47;
 };
 
 /** Scans a multi-char operator at `i`, returning its length. */
@@ -934,6 +1035,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			const was_as_ctx = as_ctx;
 			const was_import_ctx = import_ctx;
 			const was_dot = prev === P_DOT;
+			const has_operand = prev === P_VALUE;
+			const before_code = prev_code;
 			class_ctx = as_ctx = import_ctx = false;
 			prev = P_VALUE;
 			prev_code = 0;
@@ -944,7 +1047,42 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 
 			const word = c === 35 ? 0 : WORD_INDEX.find(text, start, ident_end);
-			const kind = was_dot ? 0 : word & KIND_MASK;
+			let kind = was_dot ? 0 : word & KIND_MASK;
+			if (kind !== 0) {
+				// before a `:` or a `?:`, any word can be the name of a property, a parameter, or a
+				// tuple element, and is no keyword there
+				let colon = ident_end;
+				let colon_c = text.charCodeAt(colon);
+				if (is_space(colon_c)) {
+					colon_c = text.charCodeAt(++colon);
+					if (is_space(colon_c)) colon_c = text.charCodeAt((colon = skip_space(text, colon, to)));
+				}
+				if (colon_c === 63) colon_c = text.charCodeAt(++colon);
+				if (colon_c === 58 && colon < to) {
+					if (type_mode) {
+						// `null` in `A extends B ? null : C` is a type
+						if (
+							(word & F_TYPE_ALONE) === 0 ||
+							before_code === 123 ||
+							before_code === 44 ||
+							before_code === 59 ||
+							before_code === 91
+						) {
+							kind = 0;
+						}
+					} else {
+						// a pending `?` makes the level's value larger, so it's none of these
+						const level = levels[level_sp]!;
+						if (
+							level === L_OBJECT ||
+							level === L_CLASS ||
+							(level === L_PAREN && (word & F_TYPE_ALONE) === 0)
+						) {
+							kind = 0;
+						}
+					}
+				}
+			}
 
 			if (was_class_ctx && kind === 0 && c !== 35) {
 				// class-name chain: `Foo`, `a.b.Foo`, optionally with generics
@@ -1025,14 +1163,22 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					case K_ASYNC: {
 						const n = text.charCodeAt(skip_space(text, ident_end, to));
-						if (n === 40 || n === 42 || is_ident_start(n) || Number.isNaN(n)) {
+						if (n === 40 || n === 42 || n === 35 || is_ident_start(n) || Number.isNaN(n)) {
 							keyword_id = T_KEYWORD;
+						} else if (n === 60) {
+							// `async <T>(x: T) => x`, where `async<T>(x)` is a call
+							if (is_space(text.charCodeAt(ident_end))) keyword_id = T_KEYWORD;
+						} else if (n === 91) {
+							// `async [key]() {}`
+							const level_kind = levels[level_sp]! & L_KIND_MASK;
+							if (level_kind === L_CLASS || level_kind === L_OBJECT) keyword_id = T_KEYWORD;
 						}
 						break;
 					}
 					case K_GET_SET: {
-						const n = text.charCodeAt(skip_space(text, ident_end, to));
-						if (n === 35 || n === 91 || is_ident_start(n) || Number.isNaN(n)) {
+						const next = skip_space(text, ident_end, to);
+						const n = text.charCodeAt(next);
+						if (n === 35 || n === 91 || Number.isNaN(n) || is_operand_name(text, next, to)) {
 							keyword_id = T_KEYWORD;
 						}
 						break;
@@ -1044,7 +1190,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					}
 					case K_TYPE_WORD: {
-						const n = text.charCodeAt(skip_space(text, ident_end, to));
+						const next = skip_space(text, ident_end, to);
+						const n = text.charCodeAt(next);
 						// `import type {…}` / `export type * from …` — a type-only
 						// import/export modifier, not a type-alias declaration
 						if (was_import_ctx && (n === 123 || n === 42)) {
@@ -1052,7 +1199,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 							import_ctx = true;
 							continue;
 						}
-						if (n === 123 || n === 42 || is_ident_start(n)) {
+						if (n === 123 || n === 42 || is_operand_name(text, next, to)) {
 							keyword_id = T_KEYWORD;
 							if (!type_mode && is_ident_start(n) && is_alias_name(text, ident_end, to)) {
 								frame.flags |= FF_ALIAS;
@@ -1061,12 +1208,62 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					}
 					case K_TS_COND: {
-						const n = text.charCodeAt(skip_space(text, ident_end, to));
-						if (n === 123 || is_ident_start(n) || Number.isNaN(n)) {
+						const next = skip_space(text, ident_end, to);
+						const n = text.charCodeAt(next);
+						if (
+							n === 123 ||
+							n === 34 || // `declare module 'a' {}`
+							n === 39 ||
+							Number.isNaN(n) ||
+							is_operand_name(text, next, to)
+						) {
 							keyword_id = T_KEYWORD;
 						}
 						break;
 					}
+					case K_INFIX:
+					case K_AS: {
+						const next = skip_space(text, ident_end, to);
+						// the `}` of a pattern or an object is an operand too, though never an `is`'s,
+						// and so is the `*` or `default` of a module rename
+						const operand =
+							has_operand ||
+							(before_code === 125 && text.charCodeAt(start) !== 105) ||
+							(kind === K_AS && is_module_rename(text, start, levels[level_sp]!));
+						if (!is_infix_word_name(text, next, operand)) {
+							keyword_id = kind === K_AS ? T_SPECIAL_KEYWORD : T_KEYWORD;
+						}
+						break;
+					}
+					case K_FROM: {
+						const n = text.charCodeAt(skip_space(text, ident_end, to));
+						if (n === 34 || n === 39 || Number.isNaN(n)) keyword_id = T_SPECIAL_KEYWORD;
+						break;
+					}
+					case K_MODIFIER: {
+						const next = skip_space(text, ident_end, to);
+						const n = text.charCodeAt(next);
+						const level_kind = levels[level_sp]! & L_KIND_MASK;
+						if (
+							n === 91
+								? type_mode || level_kind === L_CLASS // else an index
+								: level_kind !== L_MODULE &&
+										(n === 35 ||
+											n === 34 ||
+											n === 39 ||
+											n === 42 ||
+											(n === 123 && type_mode) || // `readonly {a: b}[]`
+											is_digit(n) || // `readonly 1: a`
+											Number.isNaN(n) ||
+											is_operand_name(text, next, to))
+						) {
+							keyword_id = T_KEYWORD;
+						}
+						break;
+					}
+					case K_USING:
+						if (is_using_name(text, skip_space(text, ident_end, to), to)) keyword_id = T_KEYWORD;
+						break;
 					case K_BOOLEAN:
 						l.leaf(T_BOOLEAN, start, ident_end);
 						continue;
@@ -1084,7 +1281,15 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						}
 						if ((word & F_IMPORT) !== 0) import_ctx = true;
 						if ((word & F_BLOCK_INTRO) !== 0) prev_code = PC_BLOCK_INTRO;
-						if ((word & F_CASE) !== 0) frame.flags |= FF_CASE;
+						if (
+							(word & F_CASE) !== 0 &&
+							// `export default a` and `export {default}` end no `case` list
+							(text.charCodeAt(start) === 99 ||
+								((levels[level_sp]! & L_KIND_MASK) === L_BLOCK &&
+									text.charCodeAt(skip_space(text, ident_end, to)) === 58))
+						) {
+							frame.flags |= FF_CASE;
+						}
 						if ((word & F_CLASS_BODY) !== 0) frame.flags |= FF_CLASS_BODY;
 					}
 					if ((word & F_VALUE) === 0) prev = P_NONE;
@@ -1098,8 +1303,14 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			const after_ident = skip_space(text, ident_end, to);
 			const after_c = text.charCodeAt(after_ident);
 
-			// function-valued variables: `f = () => …`, `f: async x => …`
-			if (!type_mode && c !== 35 && is_function_variable(text, after_ident, to, cache)) {
+			// function-valued variables: `f = () => …`, `f: async x => …`, but not the `b` of
+			// `a ? b : (c) => d`
+			if (
+				!type_mode &&
+				c !== 35 &&
+				!(after_c === 58 && levels[level_sp]! >= L_TERNARY) &&
+				is_function_variable(text, after_ident, to, cache)
+			) {
 				l.leaf(T_FUNCTION_VARIABLE, start, ident_end);
 				continue;
 			}
@@ -1161,13 +1372,28 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				}
 			}
 
-			// call: `foo(…)` (also `#private(…)`)
-			if (after_c === 40) {
+			// call: `foo(…)`, `foo?.(…)`, `foo!(…)` (also `#private(…)`)
+			if (
+				after_c === 40 ||
+				(after_c === 63 &&
+					text.charCodeAt(after_ident + 1) === 46 &&
+					text.charCodeAt(after_ident + 2) === 40 &&
+					after_ident + 2 < to) ||
+				(after_c === 33 &&
+					after_ident === ident_end &&
+					after_ident + 1 < to &&
+					text.charCodeAt(after_ident + 1) === 40)
+			) {
 				l.leaf(T_FUNCTION, start, ident_end);
 				continue;
 			}
 
-			if (kind === 0 && !was_dot && (word & F_BUILTIN) !== 0) {
+			if (
+				kind === 0 &&
+				!was_dot &&
+				((word & F_BUILTIN) !== 0 ||
+					((word & F_TYPE_BUILTIN) !== 0 && type_mode && after_c !== 58 && after_c !== 63))
+			) {
 				l.leaf(T_BUILTIN, start, ident_end);
 				continue;
 			}
@@ -1186,8 +1412,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				continue; // comments are transparent — contexts survive
 			}
 			if (c2 === 42) {
-				const close = text.indexOf('*/', i + 2);
-				const comment_end = close === -1 || close + 2 > to ? to : close + 2;
+				const close = index_within(text, '*/', i + 2, to);
+				const comment_end = close === -1 ? to : close + 2;
 				l.leaf(T_COMMENT, i, comment_end);
 				i = comment_end;
 				continue;
@@ -1350,20 +1576,23 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 		// `:` — type annotation, or a plain operator (ternary, property, case, label)
 		if (c === 58) {
 			class_ctx = as_ctx = import_ctx = false;
+			let next_code = 0;
 			if (!type_mode) {
 				const level = levels[level_sp]!;
 				let annotation = false;
 				if ((frame.flags & FF_CASE) !== 0) {
 					frame.flags &= ~FF_CASE;
+					next_code = PC_BLOCK_INTRO; // `case x: {` is a block
 				} else if (level >= L_TERNARY) {
 					levels[level_sp] = level - L_TERNARY;
 				} else {
 					const level_kind = level & L_KIND_MASK;
 					annotation =
 						prev_code === 41 ||
-						((level_kind === L_PAREN || level_kind === L_CLASS) &&
-							is_annotated_name(text, i, false)) ||
-						(level_kind === L_BLOCK && is_annotated_name(text, i, true));
+						// in an array, the key of an index signature: `[key: string]: T`
+						((level_kind === L_PAREN || level_kind === L_CLASS || level_kind === L_ARRAY) &&
+							is_annotated_name(text, i, false, level_kind === L_CLASS)) ||
+						(level_kind === L_BLOCK && is_annotated_name(text, i, true, false));
 				}
 				if (annotation) {
 					const type_start = skip_space(text, i + 1, to);
@@ -1401,7 +1630,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 							) {
 								if (word_kind !== 0) l.leaf(T_KEYWORD, type_start, name_end);
 								else if (is_upper(t)) l.leaf(T_TYPE_NAME, type_start, name_end);
-								else if ((word & F_BUILTIN) !== 0) l.leaf(T_BUILTIN, type_start, name_end);
+								else if ((word & (F_BUILTIN | F_TYPE_BUILTIN)) !== 0)
+									l.leaf(T_BUILTIN, type_start, name_end);
 								l.close(name_end);
 								l.close(name_end);
 								i = name_end;
@@ -1434,7 +1664,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			l.leaf(T_OPERATOR, i, i + 1);
 			i++;
 			prev = P_NONE;
-			prev_code = 0;
+			prev_code = next_code;
 			continue;
 		}
 
@@ -1521,10 +1751,9 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						let before = i - 1;
 						while (before >= 0 && is_space(text.charCodeAt(before))) before--;
 						const b = text.charCodeAt(before);
-						const first = text.charCodeAt(skip_space(text, i + 1, to));
-						// a `(…)` after `|` or `&`, or one starting with `(` or `<`, is a grouped type,
-						// not a parameter list, and neither is an import's
-						frame.params = !is_import && b !== 124 && b !== 38 && first !== 40 && first !== 60;
+						// a `(…)` after `|` or `&` is a grouped type, not a parameter list, and neither
+						// is an import's
+						frame.params = !is_import && b !== 124 && b !== 38 && can_open_params(text, i, to);
 					}
 					frame.depth++;
 				} else if (c === 59 || c === 44) {
@@ -1569,14 +1798,20 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			c === 63 ||
 			c === 126
 		) {
-			const op_len = scan_operator(text, i, to);
+			let op_len = scan_operator(text, i, to);
 			let next_code = 0;
 			if (!type_mode) {
 				if (c === 63) {
-					// a ternary's `?` waits for its `:` — not `a?: T`, `(a?)`, `a?.b`, `a ?? b`
+					// a ternary's `?` waits for its `:` — not `a?: T`, `(a?)`, `a?.b`, `a ?? b`, or
+					// the method `a?(): T` of a class or interface
 					if (op_len === 1) {
 						const n = text.charCodeAt(i + 1);
-						if (n !== 58 && n !== 41 && n !== 44) {
+						if (
+							n !== 58 &&
+							n !== 41 &&
+							n !== 44 &&
+							!((n === 40 || n === 60) && (levels[level_sp]! & L_KIND_MASK) === L_CLASS)
+						) {
 							levels[level_sp]! += L_TERNARY;
 							ternary_seen = true;
 						}
@@ -1600,6 +1835,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 					}
 				}
 			} else if (self_type && frame.depth === 0) {
+				// the `>=` of `let a: B<C>= d` is a closer and then the `=`
+				if (c === 62 && frame.angle > 0 && text.charCodeAt(i + op_len - 1) === 61) op_len--;
 				if (c === 60 && op_len === 1) {
 					frame.angle++;
 				} else if (c === 62 && text.charCodeAt(i + op_len - 1) === 62) {
@@ -1666,6 +1903,21 @@ const starts_line = (text: string, i: number): boolean => {
 		const c = text.charCodeAt(j);
 		if (c === 10) return true;
 		if (!is_space(c)) return false;
+	}
+	return false;
+};
+
+/**
+ * Whether a snippet cut from a larger text starts in a doc comment: its first line with
+ * text starts with a `*`, then whitespace, a `/`, or nothing.
+ */
+const starts_in_doc_comment = (lines: ReadonlyArray<string>): boolean => {
+	for (const line of lines) {
+		const i = skip_space(line, 0, line.length);
+		if (i === line.length) continue;
+		if (line.charCodeAt(i) !== 42) return false;
+		const c = line.charCodeAt(i + 1);
+		return Number.isNaN(c) || is_space(c) || c === 47;
 	}
 	return false;
 };
@@ -1822,7 +2074,10 @@ const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): n
 	mac.level_sp = -1;
 	mac.stop_word = stop_word;
 	const { cache } = mac;
-	cache.next_gt = cache.next_rparen = -1;
+	// what the probes found holds for the rest of the text, unless the host went back
+	const probed = from >= l.probes_from;
+	cache.next_gt = probed ? l.next_gt : -1;
+	cache.next_rparen = probed ? l.next_rparen : -1;
 	// what a failed regex scan learned holds for any later `/` before the same end, so it
 	// passes from one brace root to the next, unless the host went back
 	const carried = term !== 0 && l.regex_end === l.end && from >= l.regex_from;
@@ -1831,6 +2086,9 @@ const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): n
 	mac_push_window(mac, from, l.end, false, R_ROOT, -1, 0, term, term === 0 ? 0 : 1);
 	run_ts(mac);
 	const close = mac.stack[0]!.ret_a;
+	l.next_gt = cache.next_gt;
+	l.next_rparen = cache.next_rparen;
+	l.probes_from = close === -1 ? l.end : close;
 	if (term !== 0) {
 		l.regex_end = l.end;
 		l.regex_from = close === -1 ? l.end : close;
@@ -1865,12 +2123,16 @@ const lex_ts_to_brace = (l: Lexer, stop_word = ''): number => {
 /**
  * TypeScript and JS, registered as `ts`, `typescript`, `js`, and `javascript`.
  *
- * JS is lexed as TypeScript, so a TS keyword is one in JS too: `declare` or
- * `readonly` as a variable's name is styled as a keyword.
+ * JS is lexed as TypeScript, so a TS keyword is one in JS too: a `require` or a `keyof`
+ * is styled as a keyword wherever it stands but as a member or a property's name.
  */
 export const lexer_ts: SyntaxLang = {
 	id: 'ts',
 	aliases: ['typescript', 'js', 'javascript'],
 	lex: lex_ts,
-	lex_to_brace: lex_ts_to_brace
+	lex_to_brace: lex_ts_to_brace,
+	snippet_prefix: (lines) => ({
+		prefix: starts_in_doc_comment(lines) ? '/*\n' : '',
+		state: null
+	})
 };

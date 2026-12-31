@@ -25,6 +25,16 @@ describe('render_syntax_html_lines', () => {
 		assert.strictEqual(fragments[1], '');
 	});
 
+	test('deep nesting reopens a bounded number of spans per line', () => {
+		const depth = 200;
+		const text = '$(\n'.repeat(depth) + 'a\n' + ')\n'.repeat(depth);
+		const fragments = render_syntax_html_lines(lex(text, 'sh'));
+		assert.deepEqual(fragments.map(strip_tags), text.split('\n'));
+		for (const i of [0, 1, depth - 1, depth, depth * 2]) assert_balanced(fragments[i]!);
+		const longest = Math.max(...fragments.map((f) => f.length));
+		assert.isBelow(longest, 7000);
+	});
+
 	test('fragment text reassembles the source lines', () => {
 		const text = 'const a = 1;\nconst b = "x\\n";\n// done';
 		const fragments = render_syntax_html_lines(lex(text, 'ts'));

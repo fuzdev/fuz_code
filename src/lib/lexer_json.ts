@@ -1,4 +1,5 @@
 import {
+	index_within,
 	is_digit,
 	is_ident_start,
 	is_space,
@@ -81,8 +82,8 @@ const lex_json = (l: Lexer): void => {
 				continue;
 			}
 			if (c2 === 42) {
-				const close = text.indexOf('*/', i + 2);
-				const comment_end = close === -1 || close + 2 > end ? end : close + 2;
+				const close = index_within(text, '*/', i + 2, end);
+				const comment_end = close === -1 ? end : close + 2;
 				l.leaf(T_COMMENT, i, comment_end);
 				i = comment_end;
 				continue;

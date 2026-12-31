@@ -137,7 +137,8 @@ Experimental.
 		position: absolute;
 		inset: 0;
 		margin: 0;
-		padding: var(--space_sm) var(--space_lg); /* fuz_css's textarea padding */
+		/* fuz_css's textarea padding, whose horizontal part a `sized_*` class sets */
+		padding: var(--space_sm) var(--input_padding_x);
 		border: var(--border_width) var(--border_style) transparent;
 		white-space: pre-wrap;
 		overflow-wrap: break-word;

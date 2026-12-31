@@ -1,13 +1,13 @@
 === STATS ===
 Sample length: 3012 characters
-Total tokens: 588
+Total tokens: 584
 
 Token types (18 unique):
-  punctuation: 245
+  punctuation: 243
   operator: 94
   keyword: 64
   capitalized_identifier: 48
-  function: 38
+  function: 36
   number: 19
   builtin: 18
   string: 15
@@ -280,18 +280,14 @@ Token types (18 unique):
 1388-1400  keyword                   macro_rules!
 1401-1406  function                  count
 1407-1408  punctuation               {
-1413-1414  punctuation               (
-1414-1415  function                  $
-1415-1416  punctuation               (
+1413-1416  punctuation               ($(
 1418-1419  punctuation               :
 1423-1425  punctuation               ),
 1425-1426  operator                  *
 1426-1427  punctuation               )
 1428-1430  operator                  =>
 1431-1432  punctuation               {
-1441-1442  punctuation               [
-1442-1443  function                  $
-1443-1444  punctuation               (
+1441-1444  punctuation               [$(
 1446-1448  punctuation               ),
 1448-1449  operator                  *
 1449-1451  punctuation               ].

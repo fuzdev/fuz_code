@@ -284,6 +284,32 @@ export class Lexer {
 	regex_dead_end = -1;
 
 	/**
+	 * The ts lexer's `TsScanCache` probes, kept from one embedded region to the next:
+	 * many short regions in a text that lacks the char would each search the rest of it.
+	 * They say nothing about what is before `probes_from`.
+	 *
+	 * @internal
+	 */
+	next_gt = -1;
+	/** @internal */
+	next_rparen = -1;
+	/** @internal */
+	probes_from = 0;
+	/**
+	 * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`, kept
+	 * likewise. They say nothing about what is before `markup_probes_from`.
+	 *
+	 * @internal
+	 */
+	next_lt = -1;
+	/** @internal */
+	next_brace = -1;
+	/** @internal */
+	next_amp = -1;
+	/** @internal */
+	markup_probes_from = 0;
+
+	/**
 	 * One instance alive for the class's lifetime. V8 holds the hidden class of
 	 * a `Lexer` only through live instances, and `lex_syntax` makes one per call,
 	 * so without this one a major GC between calls clears the hidden class and
@@ -601,9 +627,17 @@ export interface RenderSyntaxHtmlLinesOptions {
 }
 
 /**
+ * The most containers a line's fragment reopens, the innermost ones. Without a bound
+ * the output is nesting depth times lines, gigabytes for a few KB of `$(` lines. Real
+ * code nests under ten deep.
+ */
+const MAX_REOPENED_SPANS = 64;
+
+/**
  * Renders a lexed event stream to one HTML fragment per source line. Token
  * spans left open at a newline are closed there and reopened on the next line,
- * so every fragment is balanced HTML. Fragment `i` is line `i + 1` (1-based).
+ * so every fragment is balanced HTML. Of containers nested more than 64 deep, only
+ * the innermost 64 are reopened. Fragment `i` is line `i + 1` (1-based).
  *
  * Lines split at `\n`, which is not included; the `\r` of a `\r\n` stays in its
  * fragment. A text ending in `\n` yields a final fragment for the empty line
@@ -760,16 +794,19 @@ const render_lines_from = (
 	let cur = '';
 	// open tag of the in-progress leaf, '' when none
 	let leaf_tag = '';
+	// the containers in `stack` before this index weren't reopened on the current line
+	let reopened_from = 0;
 	let mi = 0;
 	let nl_probe = -1;
 	let done = false;
 
 	const close_spans = (): void => {
 		if (leaf_tag !== '') cur += '</span>';
-		for (let s = 0; s < stack.length; s++) cur += '</span>';
+		for (let s = reopened_from; s < stack.length; s++) cur += '</span>';
 	};
 	const reopen_spans = (): void => {
-		for (let s = 0; s < stack.length; s++) cur += infos[stack[s]!]!.open_tag;
+		reopened_from = Math.max(0, stack.length - MAX_REOPENED_SPANS);
+		for (let s = reopened_from; s < stack.length; s++) cur += infos[stack[s]!]!.open_tag;
 		if (leaf_tag !== '') cur += leaf_tag;
 	};
 
@@ -867,8 +904,9 @@ const render_lines_from = (
 				emit_text(pos, end);
 				if (done) return lines;
 			}
-			cur += '</span>';
 			stack.pop();
+			if (stack.length >= reopened_from) cur += '</span>';
+			else reopened_from = stack.length;
 			pos = end;
 			i += 2;
 		}
@@ -1084,12 +1122,23 @@ export const trim_space_end = (text: string, from: number, to: number): number =
 };
 
 /**
+ * Returns the index of the first `needle` in `[from, end)`, or `-1`. An `indexOf`
+ * checked against `end` afterward reads past the window, so an unclosed construct in
+ * each of many small windows would search the whole text every time.
+ */
+export const index_within = (text: string, needle: string, from: number, end: number): number => {
+	if (end >= text.length) return text.indexOf(needle, from);
+	const at = text.slice(from, end).indexOf(needle);
+	return at === -1 ? -1 : from + at;
+};
+
+/**
  * Returns the exclusive end of the content of the line at `i`: the index of the
  * next `\n`, or of the `\r` in a `\r\n`, or `end` when there is no `\n` before it.
  */
 export const scan_to_line_end = (text: string, i: number, end: number): number => {
-	const nl = text.indexOf('\n', i);
-	if (nl === -1 || nl >= end) return end;
+	const nl = index_within(text, '\n', i, end);
+	if (nl === -1) return end;
 	return nl > i && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
 };
 
@@ -1162,8 +1211,8 @@ export const scan_balanced_braces = (text: string, i: number, end: number): numb
 			if (c2 === 47) {
 				j = scan_to_line_end(text, j, end);
 			} else if (c2 === 42) {
-				const close = text.indexOf('*/', j + 2);
-				j = close === -1 || close + 2 > end ? end : close + 2;
+				const close = index_within(text, '*/', j + 2, end);
+				j = close === -1 ? end : close + 2;
 			} else {
 				j++;
 			}

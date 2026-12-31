@@ -3,6 +3,7 @@ import { describe, test, assert } from 'vitest';
 import { lexer_markup } from '#lib/lexer_markup.ts';
 import { lexer_svelte } from '#lib/lexer_svelte.ts';
 import { lexer_md } from '#lib/lexer_md.ts';
+import { lexer_ts } from '#lib/lexer_ts.ts';
 import type { SyntaxLang } from '#lib/lexer.ts';
 
 /**
@@ -163,6 +164,15 @@ describe('md snippet_prefix', () => {
 		assert.deepEqual(prefixes(lexer_md, ['```js```\ntext', 'more']), ['', '']);
 		// a tilde fence's info string can hold a backtick
 		assert.deepEqual(prefixes(lexer_md, ['~~~ a`b\ntext', 'more']), ['', '~~~ a`b\n']);
+	});
+
+	test('a snippet that starts in a ts doc comment opens one', () => {
+		assert.strictEqual(prefix(lexer_ts, ' * a\n */\nlet b;'), '/*\n');
+		assert.strictEqual(prefix(lexer_ts, '\n *\n * a'), '/*\n');
+		assert.strictEqual(prefix(lexer_ts, ' */\nlet b;'), '/*\n');
+		for (const code of ['let a;', '/* a */', '*[a]() {}', '*a() {}', '', '\n', 'a\n * b']) {
+			assert.strictEqual(prefix(lexer_ts, code), '', code);
+		}
 	});
 
 	test('no fence and nothing open means no prefix', () => {

@@ -3,6 +3,23 @@ import { fs } from '@fuzdev/gro/fs.ts';
 
 const theme_css_path = 'src/lib/theme_highlight.css';
 
+/**
+ * The tokens that hold others, lowest first. In HTML the innermost styled span colors
+ * the text, and among ranges the highest priority does whatever the nesting, so a
+ * container has to be under everything it can hold.
+ */
+const CONTAINERS = [
+	'token_blockquote',
+	'token_heading',
+	'token_tag',
+	'token_attr_name',
+	'token_atrule',
+	'token_attr_value',
+	'token_class_name',
+	'token_string',
+	'token_url'
+];
+
 /** @nodocs */
 export const gen: Gen = {
 	inputs: { files: [theme_css_path] },
@@ -14,7 +31,7 @@ export const gen: Gen = {
 
 		// Extract ::highlight() rules by CSS rule blocks
 		const highlight_priorities: Record<string, number> = {};
-		let priority = 1;
+		let priority = CONTAINERS.length + 1;
 
 		// Split CSS into rule blocks (roughly by closing braces)
 		const rule_blocks = css_content.split('}');
@@ -37,7 +54,8 @@ export const gen: Gen = {
 				for (const token_name of tokens_in_block) {
 					// a token in several rules keeps its first one's priority
 					if (!Object.hasOwn(highlight_priorities, token_name)) {
-						highlight_priorities[token_name] = priority;
+						const container = CONTAINERS.indexOf(token_name);
+						highlight_priorities[token_name] = container === -1 ? priority : container + 1;
 					}
 				}
 				priority++;

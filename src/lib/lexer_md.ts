@@ -10,11 +10,11 @@ import {
 	type SyntaxSnippetPrefix
 } from './lexer.ts';
 import {
-	create_markup_probe_cache,
 	lex_markup_construct,
 	MARKUP_MODE_HTML,
+	MARKUP_MODE_HTML_INLINE,
 	scan_entity_end,
-	type MarkupProbeCache
+	start_markup_probes
 } from './lexer_markup.ts';
 
 /**
@@ -30,7 +30,9 @@ import {
  * lines lex like any others: a `# comment` in a `~~~` fence is a heading, and the
  * `---` under a setext heading is an `hr`.
  *
- * Inline constructs end within their line, except raw markup in a paragraph. The
+ * Inline constructs end within their line, except raw markup in a paragraph. A
+ * `<script>`, `<style>`, `<textarea>`, or `<title>` takes the content up to its closing
+ * tag only where it starts its line. After other text it's a tag alone. The
  * inside of emphasis or a link's text isn't scanned for more of them, so a link in
  * bold is only bold.
  *
@@ -171,15 +173,13 @@ const lex_md_emphasis = (
 };
 
 /**
- * The scan's `advance_probe` caches: a link's `]` and `)`, and the cache handed to
- * raw markup constructs. One spans the whole window. Uncached, or cached only per
- * line, a document with an unclosed `[x](` on every line would search ahead from
+ * The scan's `advance_probe` caches for a link's `]` and `)`. One spans the whole
+ * window. Uncached, or cached only per line, a document with an unclosed `[x](` on every line would search ahead from
  * each one, O(n²) in all.
  */
 interface MdScanCache {
 	rbracket: number;
 	rparen: number;
-	markup: MarkupProbeCache;
 }
 
 /**
@@ -214,6 +214,13 @@ const lex_md_link = (l: Lexer, i: number, line_end: number, cache: MdScanCache):
 	return cp + 1;
 };
 
+/** Whether only spaces and tabs are before `i` on its line. */
+const is_first_on_line = (text: string, i: number): boolean => {
+	let j = i - 1;
+	while (j >= 0 && is_line_space(text.charCodeAt(j))) j--;
+	return j < 0 || text.charCodeAt(j) === 10;
+};
+
 /** The chars that start an inline construct in `lex_md_inline`. It skips any other. */
 const MD_INLINE_START = new Uint8Array(128);
 for (const c of '<&`*_~[') MD_INLINE_START[c.charCodeAt(0)] = 1;
@@ -243,8 +250,10 @@ const lex_md_inline = (
 			continue;
 		}
 		if (c === 60) {
-			// < — raw markup construct
-			i = lex_markup_construct(l, i, construct_end, MARKUP_MODE_HTML, cache.markup);
+			// < — raw markup construct. A `<script>` named in a sentence is only a tag: one
+			// takes the lines after it only where it starts its line
+			const mode = is_first_on_line(text, i) ? MARKUP_MODE_HTML : MARKUP_MODE_HTML_INLINE;
+			i = lex_markup_construct(l, i, construct_end, mode);
 			if (i > line_end) line_end = scan_to_line_end(text, i, construct_end);
 			continue;
 		}
@@ -452,7 +461,8 @@ const lex_md_line = (
 const lex_md = (l: Lexer): void => {
 	const { text, end } = l;
 	// one cache for the whole document scan — see `MdScanCache`
-	const cache: MdScanCache = { rbracket: -1, rparen: -1, markup: create_markup_probe_cache() };
+	const cache: MdScanCache = { rbracket: -1, rparen: -1 };
+	start_markup_probes(l);
 	let i = l.pos;
 	while (i < end) {
 		const le = scan_to_line_end(text, i, end);
@@ -463,6 +473,7 @@ const lex_md = (l: Lexer): void => {
 		}
 		i = lex_md_line(l, i, le, next_line_start(text, i, end), end, cache);
 	}
+	l.markup_probes_from = end;
 	l.pos = end;
 };
 

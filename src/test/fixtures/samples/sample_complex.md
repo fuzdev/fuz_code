@@ -208,6 +208,8 @@ Since Markdown extends HTML, raw HTML is also styled:
 	<p>This HTML is <strong>styled</strong> correctly!</p>
 </div>
 
+A <script> tag named in a sentence takes no content, and `a <- b` or a <- b is no tag.
+
 HTML can wrap code blocks:
 
 <div>

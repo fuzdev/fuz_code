@@ -1,4 +1,5 @@
 import {
+	index_within,
 	is_digit,
 	is_hex_digit,
 	is_space,
@@ -80,8 +81,19 @@ const is_css_ident_start = (c: number): boolean =>
  * end. Unterminated comments extend to the window end.
  */
 const scan_css_comment = (text: string, i: number, end: number): number => {
-	const close = text.indexOf('*/', i + 2);
-	return close === -1 || close + 2 > end ? end : close + 2;
+	const close = index_within(text, '*/', i + 2, end);
+	return close === -1 ? end : close + 2;
+};
+
+/** Returns the index of the `)` that ends an unquoted url's content at `from`, or `end`. */
+const scan_css_url_close = (text: string, from: number, end: number): number => {
+	let j = from;
+	while (j < end) {
+		const c = text.charCodeAt(j);
+		if (c === 41) return j;
+		j += c === 92 ? 2 : 1; // an escape, as in `url(a\)b)`
+	}
+	return end;
 };
 
 /**
@@ -94,8 +106,8 @@ const scan_css_unquoted_url = (text: string, i: number, end: number): number => 
 	while (j < end && is_space(text.charCodeAt(j))) j++;
 	const c = text.charCodeAt(j);
 	if (c === 34 || c === 39) return -1;
-	while (j < end && text.charCodeAt(j) !== 41) j++;
-	return j < end ? j + 1 : end;
+	const close = scan_css_url_close(text, j, end);
+	return close < end ? close + 1 : end;
 };
 
 /** The chars `scan_to_terminator` acts on. It skips any other. */
@@ -326,8 +338,8 @@ const lex_css_url = (l: Lexer, i: number, word_end: number, to: number): number 
 		j = str_end;
 	}
 	// raw (unquoted) content and trailing space up to `)` stay plain
-	const close = text.indexOf(')', j);
-	if (close === -1 || close >= to) {
+	const close = scan_css_url_close(text, j, to);
+	if (close === to) {
 		l.close(to);
 		return to;
 	}

@@ -1,7 +1,9 @@
 import {
 	EMBED_UNAVAILABLE,
 	is_ident,
+	is_ident_start,
 	scan_balanced_braces,
+	scan_ident,
 	skip_quoted,
 	skip_space,
 	token_type,
@@ -160,6 +162,27 @@ const declaration_keyword_len = (text: string, i: number, end: number): number =
 };
 
 /**
+ * Returns where ts takes over in what follows an `{#each}`'s `as`, from `start`: the `(`
+ * of the key when a name is before it, with an optional index name, else `start`. To ts,
+ * `item (item.id)` is a call.
+ */
+const lex_each_names = (l: Lexer, start: number, end: number): number => {
+	const { text } = l;
+	if (!is_ident_start(text.charCodeAt(start))) return start;
+	let i = skip_space(text, scan_ident(text, start, end), end);
+	let comma = -1;
+	if (i < end && text.charCodeAt(i) === 44) {
+		comma = i;
+		i = skip_space(text, i + 1, end);
+		if (i >= end || !is_ident_start(text.charCodeAt(i))) return start;
+		i = skip_space(text, scan_ident(text, i, end), end);
+	}
+	if (i >= end || text.charCodeAt(i) !== 40) return start;
+	if (comma !== -1) l.leaf(T_PUNCTUATION, comma, comma + 1);
+	return i;
+};
+
+/**
  * Lexes the ts interior that starts at `from` and runs to the `}` closing the
  * expression whose `{` is at `open`: a trimmed `lang_ts` container with the ts
  * lexer embedded, which finds the brace as it tokenizes. Returns the brace's
@@ -172,6 +195,8 @@ const declaration_keyword_len = (text: string, i: number, end: number): number =
  * `guard_slash` is for an interior that starts with `/` and can be a malformed
  * closing tag like `{/i}` mid-edit, which ts would read as a regex running past the
  * brace, so the brace is found first (`scan_balanced_braces`).
+ *
+ * `each_names` is for the interior after an `{#each}`'s `as` (`lex_each_names`).
  */
 const lex_ts_to_brace = (
 	l: Lexer,
@@ -179,7 +204,8 @@ const lex_ts_to_brace = (
 	from: number,
 	end: number,
 	guard_slash: boolean,
-	stop_word: string
+	stop_word: string,
+	each_names = false
 ): number => {
 	const { text } = l;
 	const start = skip_space(text, from, end);
@@ -199,7 +225,8 @@ const lex_ts_to_brace = (
 		return start; // nothing before the word
 	}
 	l.open(T_LANG_TS, start);
-	let stop = l.embed_to_brace('ts', start, end, stop_word);
+	const ts_start = each_names ? lex_each_names(l, start, end) : start;
+	let stop = l.embed_to_brace('ts', ts_start, end, stop_word);
 	if (stop === EMBED_UNAVAILABLE) {
 		// ts can't be embedded: scan for the brace, then the word before it
 		stop = scan_balanced_braces(text, open, end);
@@ -300,7 +327,7 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 				}
 				const split_end = close + split_word.length;
 				l.leaf(T_KEYWORD, close, split_end);
-				close = lex_ts_to_brace(l, from, split_end, end, false, '');
+				close = lex_ts_to_brace(l, from, split_end, end, false, '', is_each);
 			}
 		} else {
 			l.open(T_BLOCK, from);
@@ -334,6 +361,7 @@ const lex_svelte_expression = (l: Lexer, from: number, end: number, full: boolea
 };
 
 const SVELTE_MODE: MarkupLexMode = {
+	html: false,
 	script_embed: 'ts',
 	script_container: T_LANG_TS,
 	rcdata: false,

@@ -1,5 +1,6 @@
 import {
 	advance_probe,
+	index_within,
 	is_ascii_alnum,
 	is_ascii_word,
 	is_digit,
@@ -65,6 +66,11 @@ const T_PUNCTUATION = token_type('punctuation');
  */
 export interface MarkupLexMode {
 	/**
+	 * HTML's own syntax: a tag name starts with an ASCII letter, and a comment also ends
+	 * at `--!>` and at the `>` of `<!-->` and `<!--->`.
+	 */
+	html: boolean;
+	/**
 	 * Language embedded in `<script>` rawtext regions (resolved through the
 	 * lexer registry at lex time), or null to disable rawtext regions
 	 * entirely, `<style>` and RCDATA ones included (xml).
@@ -100,6 +106,7 @@ export interface MarkupLexMode {
  * `lex_markup_construct`.
  */
 export const MARKUP_MODE_HTML: MarkupLexMode = {
+	html: true,
 	script_embed: 'js',
 	script_container: T_LANG_JS,
 	rcdata: true,
@@ -108,7 +115,22 @@ export const MARKUP_MODE_HTML: MarkupLexMode = {
 	lex_expression: null
 };
 
+/**
+ * `MARKUP_MODE_HTML` without rawtext and RCDATA regions, for a tag inside a line of
+ * text, where a `<script>` or a `<title>` takes no content with it.
+ */
+export const MARKUP_MODE_HTML_INLINE: MarkupLexMode = {
+	html: true,
+	script_embed: null,
+	script_container: 0,
+	rcdata: false,
+	special_attrs: true,
+	attr_comments: false,
+	lex_expression: null
+};
+
 const MODE_XML: MarkupLexMode = {
+	html: false,
 	script_embed: null,
 	script_container: 0,
 	rcdata: false,
@@ -124,6 +146,8 @@ const MODE_XML: MarkupLexMode = {
 const is_tag_name_char = (c: number): boolean =>
 	!is_space(c) && c !== 62 && c !== 47 && c !== 61 && c !== 36 && c !== 60 && c !== 37;
 
+const is_ascii_letter = (c: number): boolean => (c | 0x20) >= 97 && (c | 0x20) <= 122;
+
 /** Ends an attribute name — whitespace, `>`, `/`, `=`. */
 const is_attr_name_end = (c: number): boolean => is_space(c) || c === 62 || c === 47 || c === 61;
 
@@ -138,18 +162,18 @@ const is_unquoted_svelte_value_end = (c: number): boolean =>
 	is_unquoted_value_end(c) || c === 34 || c === 39 || c === 61 || c === 60 || c === 96;
 
 /**
- * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`.
- * Without them, input dense in one of these but lacking another re-scans the
- * document tail per construct, quadratic in document size. Make one per forward
- * scan of a window and pass it to every `lex_markup_construct` call of that scan.
+ * Starts a forward scan of the `lexer`'s window, which can call `lex_markup_construct`
+ * at each `<`. Forgets the `lexer`'s markup probes when the host went back, and keeps
+ * them otherwise: without them, input dense in one of `<`, `{`, and `&` but lacking
+ * another searches the document's tail per construct, or per window, which is quadratic
+ * in document size. The scan sets `Lexer.markup_probes_from` to the window's end after it.
  */
-export interface MarkupProbeCache {
-	lt: number;
-	brace: number;
-	amp: number;
-}
-
-export const create_markup_probe_cache = (): MarkupProbeCache => ({ lt: -1, brace: -1, amp: -1 });
+export const start_markup_probes = (lexer: Lexer): void => {
+	if (lexer.pos < lexer.markup_probes_from) {
+		lexer.next_lt = lexer.next_brace = lexer.next_amp = -1;
+	}
+	lexer.markup_probes_from = lexer.pos;
+};
 
 /**
  * Scans an entity reference at the `&` at `i`, returning its exclusive end or
@@ -176,12 +200,12 @@ export const scan_entity_end = (text: string, i: number, end: number): number =>
  * Emits entity leaves found in `[from, to)`. `<` is not special here — this
  * runs over plain text runs, RCDATA regions, and attribute-value contents.
  */
-const lex_markup_entities = (l: Lexer, from: number, to: number, cache: MarkupProbeCache): void => {
+const lex_markup_entities = (l: Lexer, from: number, to: number): void => {
 	const { text } = l;
 	let i = from;
 	while (i < to) {
-		cache.amp = advance_probe(text, cache.amp, i, '&');
-		const amp = cache.amp;
+		l.next_amp = advance_probe(text, l.next_amp, i, '&');
+		const amp = l.next_amp;
 		if (amp >= to) return;
 		const entity_end = scan_entity_end(text, amp, to);
 		if (entity_end === -1) {
@@ -223,8 +247,7 @@ const lex_markup_expression_value = (
 	from: number,
 	end: number,
 	quote: number,
-	lex_expression: NonNullable<MarkupLexMode['lex_expression']>,
-	cache: MarkupProbeCache
+	lex_expression: NonNullable<MarkupLexMode['lex_expression']>
 ): number => {
 	const { text } = l;
 	l.open(T_ATTR_VALUE, eq);
@@ -249,7 +272,7 @@ const lex_markup_expression_value = (
 			}
 			i++;
 		}
-		lex_markup_entities(l, run_start, i, cache);
+		lex_markup_entities(l, run_start, i);
 		if (i >= end) break;
 		if (c !== 123) {
 			if (quote !== 0) {
@@ -280,14 +303,13 @@ const lex_markup_attr_value = (
 	value_end: number,
 	quoted: boolean,
 	closed: boolean,
-	embed_lang: string | null,
-	cache: MarkupProbeCache
+	embed_lang: string | null
 ): void => {
 	l.open(T_ATTR_VALUE, eq);
 	l.leaf(T_ATTR_EQUALS, eq, eq + 1);
 	if (quoted) l.leaf(T_ATTR_QUOTE, content_start - 1, content_start);
 	if (embed_lang === null) {
-		lex_markup_entities(l, content_start, content_end, cache);
+		lex_markup_entities(l, content_start, content_end);
 	} else if (content_end > content_start && !is_space(l.text.charCodeAt(content_start))) {
 		l.open(embed_lang === 'css' ? T_VALUE_CSS : T_VALUE_JS, content_start);
 		l.embed(embed_lang, content_start, content_end);
@@ -347,19 +369,15 @@ const scan_namespace_end = (text: string, from: number, to: number): number => {
  * `>` (or the window end when unterminated). Returns `i + 1` — leaving the
  * `<` as plain text — when no tag name follows.
  */
-const lex_markup_tag = (
-	l: Lexer,
-	i: number,
-	end: number,
-	mode: MarkupLexMode,
-	cache: MarkupProbeCache
-): number => {
+const lex_markup_tag = (l: Lexer, i: number, end: number, mode: MarkupLexMode): number => {
 	const { text } = l;
 	const closing = text.charCodeAt(i + 1) === 47;
 	const name_start = i + (closing ? 2 : 1);
 	if (name_start >= end) return i + 1;
 	const c0 = text.charCodeAt(name_start);
 	if (!is_tag_name_char(c0) || is_digit(c0)) return i + 1;
+	// a `<!…>` that is no comment or doctype still lexes as a tag
+	if (mode.html && !is_ascii_letter(c0) && (closing || c0 !== 33)) return i + 1;
 	let name_end = name_start + 1;
 	while (name_end < end && is_tag_name_char(text.charCodeAt(name_end))) name_end++;
 
@@ -403,8 +421,8 @@ const lex_markup_tag = (
 				continue;
 			}
 			if (c1 === 42) {
-				const close = text.indexOf('*/', j + 2);
-				const comment_end = close === -1 || close + 2 > end ? end : close + 2;
+				const close = index_within(text, '*/', j + 2, end);
+				const comment_end = close === -1 ? end : close + 2;
 				l.leaf(T_COMMENT, j, comment_end);
 				j = comment_end;
 				continue;
@@ -441,7 +459,7 @@ const lex_markup_tag = (
 			lex_markup_attr_name(l, an_start, an_end, mode);
 			const quote = vc === 34 || vc === 39 ? vc : 0;
 			const from = quote === 0 ? v : v + 1;
-			j = lex_markup_expression_value(l, eq, from, end, quote, mode.lex_expression, cache);
+			j = lex_markup_expression_value(l, eq, from, end, quote, mode.lex_expression);
 			continue;
 		}
 		let content_start;
@@ -452,8 +470,8 @@ const lex_markup_tag = (
 		if (vc === 34 || vc === 39) {
 			quoted = true;
 			content_start = v + 1;
-			const close_quote = text.indexOf(vc === 34 ? '"' : "'", v + 1);
-			if (close_quote === -1 || close_quote >= end) {
+			const close_quote = index_within(text, vc === 34 ? '"' : "'", v + 1, end);
+			if (close_quote === -1) {
 				content_end = end;
 				value_end = end;
 				closed = false;
@@ -482,23 +500,12 @@ const lex_markup_tag = (
 				value_end,
 				quoted,
 				closed,
-				special_lang,
-				cache
+				special_lang
 			);
 			l.close(value_end);
 		} else {
 			lex_markup_attr_name(l, an_start, an_end, mode);
-			lex_markup_attr_value(
-				l,
-				eq,
-				content_start,
-				content_end,
-				value_end,
-				quoted,
-				closed,
-				null,
-				cache
-			);
+			lex_markup_attr_value(l, eq, content_start, content_end, value_end, quoted, closed, null);
 		}
 		j = value_end;
 	}
@@ -561,15 +568,14 @@ const lex_markup_rawtext = (
 	name: string,
 	from: number,
 	end: number,
-	mode: MarkupLexMode,
-	cache: MarkupProbeCache
+	mode: MarkupLexMode
 ): number => {
 	const { text } = l;
 	let content_end = end;
 	let search = from;
 	while (true) {
-		const lt = text.indexOf('</', search);
-		if (lt === -1 || lt >= end) break;
+		const lt = index_within(text, '</', search, end);
+		if (lt === -1) break;
 		if (
 			matches_ci(text, lt + 2, name) &&
 			is_rawtext_close_boundary(text, lt + 2 + name.length, end)
@@ -593,7 +599,7 @@ const lex_markup_rawtext = (
 			l.close(content_end);
 			l.close(content_end);
 		} else {
-			lex_markup_entities(l, from, content_end, cache);
+			lex_markup_entities(l, from, content_end);
 		}
 	}
 	return content_end;
@@ -611,8 +617,8 @@ const scan_markup_comment = (text: string, i: number, end: number, html: boolean
 		if (text.charCodeAt(j + dash) === 62) return Math.min(j + dash + 1, end);
 	}
 	while (true) {
-		const dashes = text.indexOf('--', j);
-		if (dashes === -1 || dashes >= end) return end;
+		const dashes = index_within(text, '--', j, end);
+		if (dashes === -1) return end;
 		const bang = html && text.charCodeAt(dashes + 2) === 33 ? 1 : 0;
 		if (text.charCodeAt(dashes + 2 + bang) === 62) return Math.min(dashes + 3 + bang, end);
 		j = dashes + 1;
@@ -630,15 +636,14 @@ export const lex_markup_construct = (
 	l: Lexer,
 	i: number,
 	end: number,
-	mode: MarkupLexMode,
-	cache: MarkupProbeCache
+	mode: MarkupLexMode
 ): number => {
 	const { text } = l;
 	const c1 = i + 1 < end ? text.charCodeAt(i + 1) : 0;
 	if (c1 === 33) {
 		// <!
 		if (i + 4 <= end && text.startsWith('<!--', i)) {
-			const comment_end = scan_markup_comment(text, i, end, mode === MARKUP_MODE_HTML);
+			const comment_end = scan_markup_comment(text, i, end, mode.html);
 			l.leaf(T_COMMENT, i, comment_end);
 			return comment_end;
 		}
@@ -649,8 +654,8 @@ export const lex_markup_construct = (
 				if (c === 62) break; // >
 				if (c === 91) {
 					// [ internal subset — skip to the first ]
-					const close_bracket = text.indexOf(']', j + 1);
-					j = close_bracket === -1 || close_bracket >= end ? end : close_bracket + 1;
+					const close_bracket = index_within(text, ']', j + 1, end);
+					j = close_bracket === -1 ? end : close_bracket + 1;
 					continue;
 				}
 				j++;
@@ -665,19 +670,19 @@ export const lex_markup_construct = (
 			matches_ci(text, i + 3, 'cdata') &&
 			text.charCodeAt(i + 8) === 91
 		) {
-			const close = text.indexOf(']]>', i + 9);
-			const cdata_end = close === -1 || close + 3 > end ? end : close + 3;
+			const close = index_within(text, ']]>', i + 9, end);
+			const cdata_end = close === -1 ? end : close + 3;
 			l.leaf(T_CDATA, i, cdata_end);
 			return cdata_end;
 		}
 	} else if (c1 === 63) {
 		// <? processing instruction
-		const close = text.indexOf('?>', i + 2);
-		const pi_end = close === -1 || close + 2 > end ? end : close + 2;
+		const close = index_within(text, '?>', i + 2, end);
+		const pi_end = close === -1 ? end : close + 2;
 		l.leaf(T_PROCESSING_INSTRUCTION, i, pi_end);
 		return pi_end;
 	}
-	const after_tag = lex_markup_tag(l, i, end, mode, cache);
+	const after_tag = lex_markup_tag(l, i, end, mode);
 	// rawtext elements — opening tags only
 	if (mode.script_embed !== null && after_tag > i + 1 && text.charCodeAt(i + 1) !== 47) {
 		const raw_name = rawtext_name_at(text, i + 1, end, mode.rcdata);
@@ -689,7 +694,7 @@ export const lex_markup_construct = (
 			(mode.lex_expression === null ||
 				(text.startsWith(raw_name, i + 1) && l.events[l.events_len - 4] !== after_tag - 2))
 		) {
-			return lex_markup_rawtext(l, raw_name, after_tag, end, mode, cache);
+			return lex_markup_rawtext(l, raw_name, after_tag, end, mode);
 		}
 	}
 	return after_tag;
@@ -702,22 +707,23 @@ export const lex_markup_construct = (
 export const lex_markup_window = (l: Lexer, mode: MarkupLexMode): void => {
 	const { text, end } = l;
 	const { lex_expression } = mode;
-	const cache = create_markup_probe_cache();
+	start_markup_probes(l);
 	let i = l.pos;
 	while (i < end) {
-		cache.lt = advance_probe(text, cache.lt, i, '<');
-		let next = cache.lt >= end ? end : cache.lt;
+		l.next_lt = advance_probe(text, l.next_lt, i, '<');
+		let next = l.next_lt >= end ? end : l.next_lt;
 		if (lex_expression !== null) {
-			cache.brace = advance_probe(text, cache.brace, i, '{');
-			if (cache.brace < next) next = cache.brace;
+			l.next_brace = advance_probe(text, l.next_brace, i, '{');
+			if (l.next_brace < next) next = l.next_brace;
 		}
-		if (next > i) lex_markup_entities(l, i, next, cache);
+		if (next > i) lex_markup_entities(l, i, next);
 		if (next >= end) break;
 		i =
 			text.charCodeAt(next) === 123
 				? lex_expression!(l, next, end, true)
-				: lex_markup_construct(l, next, end, mode, cache);
+				: lex_markup_construct(l, next, end, mode);
 	}
+	l.markup_probes_from = end;
 	l.pos = end;
 };
 

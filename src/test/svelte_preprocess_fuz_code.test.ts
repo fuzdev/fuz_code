@@ -266,7 +266,7 @@ const y = 2;" lang="ts" />`;
 <Code content={show ? 'const x = 1;' : 'let y = 2;'} lang="ts" />`;
 			const result = await run(input);
 
-			const ast = parse(result, { filename: 'Test.svelte', modern: true });
+			const ast = parse(result, { modern: true });
 			assert.isAbove(ast.fragment.nodes.length, 0);
 		});
 
@@ -337,7 +337,7 @@ const y = 2;" lang="ts" />`;
 <Code content={a ? 'const x = 1;' : b ? 'let y = 2;' : 'var z = 3;'} lang="ts" />`;
 			const result = await run(input);
 
-			const ast = parse(result, { filename: 'Test.svelte', modern: true });
+			const ast = parse(result, { modern: true });
 			assert.isAbove(ast.fragment.nodes.length, 0);
 		});
 
@@ -371,7 +371,7 @@ const y = 2;" lang="ts" />`;
 			assert.include(result, '(c) ?');
 			assert.include(result, 'token_keyword');
 
-			const ast = parse(result, { filename: 'Test.svelte', modern: true });
+			const ast = parse(result, { modern: true });
 			assert.isAbove(ast.fragment.nodes.length, 0);
 		});
 	});
@@ -852,7 +852,7 @@ const y = 2;" lang="ts" />`;
 			const result = await run(input);
 
 			// Should not throw
-			const ast = parse(result, { filename: 'Test.svelte', modern: true });
+			const ast = parse(result, { modern: true });
 			assert.isAbove(ast.fragment.nodes.length, 0);
 		});
 
@@ -883,8 +883,10 @@ const y = 2;" lang="ts" />`;
 			});
 
 			assert.isDefined(result.map);
-			const map = result.map as { sources: Array<string> };
+			const map = result.map as { sources: Array<string>; mappings: string };
 			assert.include(map.sources, 'Test.svelte');
+			// Svelte names the source itself, and keeps no mappings of a map it can't match to it
+			assert.match(map.mappings, /[^;,]/);
 		});
 	});
 

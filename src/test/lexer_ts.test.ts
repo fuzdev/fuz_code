@@ -257,6 +257,139 @@ describe('lexer_ts identifiers', () => {
 		]);
 	});
 
+	test('optional and non-null calls are calls', () => {
+		assert.deepEqual(picked('a?.(b); a.b?.(c); a!(b); a.b!(c);', ['function']), [
+			['function', 'a'],
+			['function', 'b'],
+			['function', 'a'],
+			['function', 'b']
+		]);
+		assert.deepEqual(picked('a?.b; a ? (b) : c; a != (b); a!;', ['function']), []);
+	});
+
+	test('a ternary branch before an arrow function is not a function-valued variable', () => {
+		assert.deepEqual(picked('x = a ? b : (c) => d', ['function_variable']), []);
+		assert.deepEqual(picked('x = a ? {b: (c) => d} : e', ['function_variable']), [
+			['function_variable', 'b']
+		]);
+	});
+
+	test('a reserved word that names a property is not a keyword', () => {
+		const types = ['keyword', 'special_keyword', 'boolean', 'null', 'builtin'];
+		for (const text of [
+			'({class: a, for: b, default: c, from: d, as: e})',
+			'f({default: [a, {if: b}]})',
+			'({class: async () => {}})',
+			'a = {null: b, true: c}'
+		]) {
+			assert.deepEqual(
+				picked(text, types).filter(([, t]) => t !== 'async'),
+				[],
+				text
+			);
+		}
+		assert.deepEqual(picked('let a: {class: A; for?: B, null: C};', types), [['keyword', 'let']]);
+		assert.deepEqual(picked('let a: [from: A, as?: B];', types), [['keyword', 'let']]);
+		assert.deepEqual(picked('interface A { default: B; delete?: C }', types), [
+			['keyword', 'interface']
+		]);
+		assert.deepEqual(picked('const {class: a} = b;', types), [['keyword', 'const']]);
+	});
+
+	test('a reserved word before a colon that names no property stays a keyword', () => {
+		for (const [text, type, word] of [
+			['x = a ? this : b', 'keyword', 'this'],
+			['x = {a: b ? null : c}', 'keyword', 'null'],
+			['f(a ? true : b)', 'boolean', 'true'],
+			['function f(this: A) {}', 'keyword', 'this'],
+			['switch (a) { default: b }', 'special_keyword', 'default'],
+			['type A = B extends C ? null : D', 'keyword', 'null'],
+			['type A = B extends C ? undefined : D', 'keyword', 'undefined']
+		] as const) {
+			assert.deepInclude(picked(text, [type]), [type, word], text);
+		}
+	});
+
+	test('contextual words are names where they stand as one', () => {
+		const types = ['keyword', 'special_keyword'];
+		for (const text of [
+			'from = a; f(from); from.b;',
+			'from(a)',
+			'is(a, b); of(c); satisfies(d);',
+			'as = b; as.c; f(as); [as]; as && b; as || b;',
+			'f(readonly); readonly = a; readonly(b); readonly[0]; readonly.c;',
+			'declare(a); abstract, override; accessor = b;',
+			'using(a); using = b; using.c; using[d];',
+			'object = a; type = b; module.exports = c;'
+		]) {
+			assert.deepEqual(picked(text, types), [], text);
+		}
+		assert.deepEqual(picked('const {interface, readonly, type} = a', types), [
+			['keyword', 'const']
+		]);
+		for (const word of ['type', 'get', 'module', 'readonly', 'using']) {
+			assert.deepEqual(
+				picked(`for (const ${word} of a) {}`, types),
+				[
+					['special_keyword', 'for'],
+					['keyword', 'const'],
+					['keyword', 'of']
+				],
+				word
+			);
+		}
+	});
+
+	test('contextual words are keywords where they work as one', () => {
+		for (const [text, type, word] of [
+			["import a from 'b'", 'special_keyword', 'from'],
+			['export * from "b"', 'special_keyword', 'from'],
+			['import a from', 'special_keyword', 'from'],
+			["import * as a from 'b'", 'special_keyword', 'as'],
+			['export {default as a}', 'special_keyword', 'as'],
+			['a as (B | C)', 'special_keyword', 'as'],
+			['a as\n\t| B', 'special_keyword', 'as'],
+			['a() as [B]', 'special_keyword', 'as'],
+			['a satisfies {b: C}', 'keyword', 'satisfies'],
+			['for (a of (b)) {}', 'keyword', 'of'],
+			['for (const {a} of (b)) {}', 'keyword', 'of'],
+			['for (const a of [b]) {}', 'keyword', 'of'],
+			['const f = (a: any): a is B => c', 'keyword', 'is'],
+			['type of = 1', 'keyword', 'type'],
+			['class A { readonly a = 1 }', 'keyword', 'readonly'],
+			["class A { readonly 'a' = 1 }", 'keyword', 'readonly'],
+			['class A { readonly [a]: B }', 'keyword', 'readonly'],
+			['let a: readonly [A, B]', 'keyword', 'readonly'],
+			['let a: readonly {b: C}[]', 'keyword', 'readonly'],
+			['interface A { readonly 1: a }', 'keyword', 'readonly'],
+			['class A { override b() {} }', 'keyword', 'override'],
+			['class A { accessor b = 1 }', 'keyword', 'accessor'],
+			['class A { async #b() {} }', 'keyword', 'async'],
+			['class A { async [b]() {} }', 'keyword', 'async'],
+			['const f = async <T>(a: T) => a', 'keyword', 'async'],
+			['using a = b', 'keyword', 'using'],
+			['await using a = b', 'keyword', 'using'],
+			['for (using a of b) {}', 'keyword', 'using'],
+			["declare module 'a' {}", 'keyword', 'module'],
+			["declare module 'a' {}", 'keyword', 'declare']
+		] as const) {
+			assert.deepInclude(picked(text, [type]), [type, word], text);
+		}
+		assert.deepEqual(picked('async<T>(a)', ['keyword']), []);
+	});
+
+	test('`object` is a builtin only in a type', () => {
+		assert.deepEqual(picked('let a: object | null; let b: Record<string, object>;', ['builtin']), [
+			['builtin', 'object'],
+			['builtin', 'string'],
+			['builtin', 'object']
+		]);
+		assert.deepEqual(
+			picked('object.a; f(object); let a: {object: B}; ({object: a});', ['builtin']),
+			[]
+		);
+	});
+
 	test('generic function calls', () => {
 		const tokens = tokens_of('foo<Bar>(x)');
 		assert.deepEqual(tokens[0], ['generic_function', 'foo<Bar>']);
@@ -334,6 +467,7 @@ describe('lexer_ts identifiers', () => {
 			'f(a<n-1, c>(d))',
 			'f(a < b.length-1, c > (d))',
 			'f(a < b[0]-1, c > (d))',
+			'f(a < (b)-1, c > (d))',
 			'a < b - c > (d)',
 			'a < b * 2 > (d)',
 			'a < b / 2 > (d)',
@@ -477,6 +611,7 @@ describe('lexer_ts type syntax', () => {
 		// or an index signature
 		assert.deepEqual(picked('interface A { b: B\n[key: string]: C }', ['type']), [
 			['type', 'B'],
+			['type', 'string'],
 			['type', 'C']
 		]);
 		// where a type must follow, it opens a tuple
@@ -539,6 +674,47 @@ describe('lexer_ts type syntax', () => {
 		]);
 		// type arguments end the type
 		assert.deepEqual(picked('let x: A<b.C>\n(X)', ['type']), [['type', 'A<b.C>']]);
+	});
+
+	test('a grouped return type ends before the arrow function it belongs to', () => {
+		for (const type of ['(A | B)', '(new () => A)', '(typeof a)', '(A[])', '(keyof A)']) {
+			assert.deepEqual(picked(`const f = (): ${type} => {X.Y}`, ['type']), [['type', type]], type);
+		}
+		// a parameter list goes on into the type
+		for (const type of [
+			'() => A',
+			'(a: A) => B',
+			'(a?: A) => B',
+			'(...a: A) => B',
+			'({a}: A) => B'
+		]) {
+			assert.deepEqual(picked(`let f: ${type} = X;`, ['type']), [['type', type]], type);
+		}
+	});
+
+	test('a `>` right before a `=` closes type arguments', () => {
+		for (const [text, type] of [
+			['let a: A<B>= c', 'A<B>'],
+			['let a: A<B<C>>= c', 'A<B<C>>']
+		] as const) {
+			assert.deepEqual(picked(text, ['type']), [['type', type]], text);
+		}
+		assert.deepEqual(picked('a >= b; a >>= c', ['operator']), [
+			['operator', '>='],
+			['operator', '>>=']
+		]);
+	});
+
+	test('an inline `type` import with a comment after it declares no alias', () => {
+		assert.deepEqual(
+			picked("import {type A /* c */} from 'x'\nconst b = Foo.c", [
+				'type_name',
+				'capitalized_identifier'
+			]),
+			[['capitalized_identifier', 'Foo']]
+		);
+		assert.deepEqual(picked('type A /* c */ = Foo', ['type_name']), [['type_name', 'Foo']]);
+		assert.deepEqual(picked('type A // c\n<T> = Foo', ['type_name']).at(-1), ['type_name', 'Foo']);
 	});
 
 	test('a grouped generic function type is a return type, not a parameter list', () => {
@@ -641,6 +817,32 @@ describe('lexer_ts type syntax', () => {
 		}
 	});
 
+	test('annotations in blocks after words that are not a name', () => {
+		for (const text of [
+			'export default (a: ID) => a',
+			"export {default} from 'a'\nconst b: ID = 1",
+			'switch (a) { case 1: { const b: ID = 1 } }',
+			'switch (a) { default: { let b: ID } }',
+			'try {} catch { const a: ID = 1 }',
+			'try {} catch (e) { const a: ID = 1 }',
+			'class A { static { const a: ID = 1 } }',
+			'interface A { b?(): ID }',
+			"interface A { 'b-c': ID }",
+			"interface A { 'b-c'?: ID }",
+			'interface A { default: ID }',
+			'class A { [key: ID] = 1 }'
+		]) {
+			assert.deepEqual(
+				picked(text, ['type_annotation', 'type_name', 'constant']),
+				[
+					['type_annotation', ': ID'],
+					['type_name', 'ID']
+				],
+				text
+			);
+		}
+	});
+
 	test('a colon that is not an annotation stays an operator', () => {
 		for (const text of [
 			'a ? B : C',
@@ -652,7 +854,11 @@ describe('lexer_ts type syntax', () => {
 			'// c\nouter: for (;;) {}',
 			'if (a) {} else outer: for (;;) {}',
 			'do outer: for (;;) {} while (a)',
-			'x = {a: 1, f() { return a ? B : C; }}'
+			'x = {a: 1, f() { return a ? B : C; }}',
+			"x = {'a-b': B}",
+			"x = {default: {a: B, 'c': C}}",
+			'x = [a ? b : C]',
+			'export default a ? B : C'
 		]) {
 			assert.deepEqual(picked(text, ['type_annotation', 'type_name']), [], text);
 		}

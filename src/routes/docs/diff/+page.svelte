@@ -321,15 +321,15 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 				<code>DiffHunk</code>s as <code>hunks</code>. fuz_util's <code>diff_hunks_parse</code> reads
 				them from one file's <code>git diff</code> output. Each run of hunks is lexed on its own, so
 				highlighting is approximate where a hunk starts inside a comment or string opened above it
-				(Svelte, HTML, and Markdown guess whether a hunk sits inside a <code>&lt;script&gt;</code>,
-				a <code>&lt;style&gt;</code>, or a fence, through the language's
-				<code>snippet_prefix</code>), and the lines between hunks show as counts with nothing to
-				expand. The count after the last hunk has a number when <code>a_line_count</code> or
-				<code>b_line_count</code> is given, and is left out when <code>patch_context</code>, the
-				patch's <code>-U</code>, or a missing final newline proves the last hunk reaches the end of
-				the file. To cache the patch source, or to handle malformed hunks rather than have
-				<code>hunks</code> throw, build it with <DeclarationLink name="create_diff_patch_source" />
-				and pass it as <code>source</code>.
+				(TypeScript guesses whether a hunk sits inside a doc comment, and Svelte, HTML, and Markdown
+				whether it sits inside a <code>&lt;script&gt;</code>, a <code>&lt;style&gt;</code>, or a
+				fence, through the language's <code>snippet_prefix</code>), and the lines between hunks show
+				as counts with nothing to expand. The count after the last hunk has a number when
+				<code>a_line_count</code> or <code>b_line_count</code> is given, and is left out when
+				<code>patch_context</code>, the patch's <code>-U</code>, or a missing final newline proves
+				the last hunk reaches the end of the file. To cache the patch source, or to handle malformed
+				hunks rather than have <code>hunks</code> throw, build it with
+				<DeclarationLink name="create_diff_patch_source" /> and pass it as <code>source</code>.
 			</p>
 			<p>
 				When both texts arrive, swap <code>hunks</code> for a model as <code>source</code> (or

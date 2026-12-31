@@ -781,10 +781,16 @@ describe('snippet prefixes', () => {
 		assert.strictEqual(diverging, 0);
 	});
 
-	test('a language without snippet_prefix lexes snippets as documents', () => {
-		// a TS hunk inside a block comment opened above it highlights as code
+	test('a ts hunk that starts in a doc comment highlights as one', () => {
 		const a = '/*\n' + lines_of(' * line ', 12) + ' */\nconst a = 1;\n';
 		const b = a.replace(' * line 8', ' * line eight');
-		assert.isAbove(count_diverging(a, b, 'ts').diverging, 0);
+		assert.strictEqual(count_diverging(a, b, 'ts').diverging, 0);
+	});
+
+	test('a language without snippet_prefix lexes snippets as documents', () => {
+		// a CSS hunk inside a block comment opened above it highlights as code
+		const a = '/*\n' + lines_of('a: b; line ', 12) + '*/\na { b: c; }\n';
+		const b = a.replace('line 8', 'line eight');
+		assert.isAbove(count_diverging(a, b, 'css').diverging, 0);
 	});
 });

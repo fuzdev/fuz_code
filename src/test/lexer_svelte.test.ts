@@ -299,6 +299,31 @@ describe('lexer_svelte each', () => {
 		]);
 	});
 
+	test('the name before a key is not a call', () => {
+		const types = ['function', 'keyword', 'punctuation'];
+		for (const [text, fns] of [
+			['{#each a as b (b.id)}', []],
+			['{#each a as b, i (i)}', []],
+			['{#each a as b , i  (i)}', []],
+			['{#each a as {b, c} (b)}', []],
+			['{#each a as b (f(b))}', [['function', 'f']]],
+			['{#each f(a) as b (b)}', [['function', 'f']]]
+		] as const) {
+			const picks = picked(text, types);
+			assert.deepEqual(
+				picks.filter(([type]) => type === 'function'),
+				fns as any,
+				text
+			);
+			assert.deepInclude(picks, ['keyword', 'as'], text);
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+		}
+	});
+
+	test('a render tag with an optional call is a call', () => {
+		assert.deepEqual(picked('{@render a?.()}', ['function']), [['function', 'a']]);
+	});
+
 	test('a close-each is a block', () => {
 		assert.deepEqual(picked('{/each}', ['block', 'each']), [['block', '{/each}']]);
 	});
@@ -326,15 +351,21 @@ describe('lexer_svelte await', () => {
 	test('a `.then` call is not the `then` split in a styler without ts', () => {
 		const styler = new SyntaxStyler();
 		styler.add_lang(lexer_svelte);
-		const text = '{#await p.then(f) then v}';
-		const tokens = syntax_events_to_tokens(styler.lex(text, 'svelte'))
-			.map((t) => [t.type, text.slice(t.start, t.end)])
-			.filter(([type]) => type === 'keyword' || type === 'lang_ts');
-		assert.deepEqual(tokens, [
-			['lang_ts', 'p.then(f)'],
-			['keyword', 'then'],
-			['lang_ts', 'v']
-		]);
+		for (const promise of ['p.then(f)', 'p. then(f)']) {
+			const text = `{#await ${promise} then v}`;
+			const tokens = syntax_events_to_tokens(styler.lex(text, 'svelte'))
+				.map((t) => [t.type, text.slice(t.start, t.end)])
+				.filter(([type]) => type === 'keyword' || type === 'lang_ts');
+			assert.deepEqual(
+				tokens,
+				[
+					['lang_ts', promise],
+					['keyword', 'then'],
+					['lang_ts', 'v']
+				],
+				text
+			);
+		}
 	});
 
 	test(':then and :catch are special keywords', () => {

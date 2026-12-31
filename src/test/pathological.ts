@@ -210,7 +210,7 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('<i>a</i>', size)
 	},
 	{
-		// one raw-markup tag per line — md threads the markup probe caches
+		// one raw-markup tag per line — md keeps the markup probes
 		// across lines, so an absent `&` costs one probe per document, not one
 		// per line
 		name: 'md_tag_per_line',
@@ -334,5 +334,78 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		lang: 'rust',
 		generate: (size: number): string =>
 			'r##"' + '"#'.repeat(Math.max(1, Math.floor((size - 7) / 2))) + '"##'
+	},
+	{
+		// each `style` value is a css window with a comment that never closes, so a search
+		// for its `*/` past the window is quadratic
+		name: 'html_style_open_comment',
+		lang: 'html',
+		generate: (size) => repeat_to_size('<a style="/*">', size)
+	},
+	{
+		// the same for a ts region per `<script>`
+		name: 'html_script_open_comment',
+		lang: 'html',
+		generate: (size) => repeat_to_size('<script>/*</script>', size)
+	},
+	{
+		// an unclosed processing instruction in each list item, which ends at its line
+		name: 'md_open_processing_instruction',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- <?\n', size)
+	},
+	{
+		// a `<script>` in each list item, with no closing tag
+		name: 'md_script_per_item',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- <script>\n', size)
+	},
+	{
+		// a one-line `<script>` region per line, each a ts region of its own
+		name: 'md_script_per_line',
+		lang: 'md',
+		generate: (size) => repeat_to_size('<script></script>\n', size)
+	},
+	{
+		// a ts region per fence, whose comment never closes
+		name: 'md_fence_open_comment',
+		lang: 'md',
+		generate: (size) => repeat_to_size('```ts\n/*\n```\n', size)
+	},
+	{
+		// a markup region per fence with no `<`, `{`, or `&` to find in the rest of the text
+		name: 'md_fence_html_no_entity',
+		lang: 'md',
+		generate: (size) => repeat_to_size('```html\na\n```\n', size)
+	},
+	{
+		// a ts region per expression with a `<` that has no `>` anywhere after it
+		name: 'svelte_expression_angle',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('{a<b}', size)
+	},
+	{
+		// the same for a `(` that has no `)`
+		name: 'svelte_expression_paren',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('{a=(b}', size)
+	},
+	{
+		// the scan past the comments after each `type` name stops at the next word
+		name: 'ts_type_alias_comments',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('type a/*b*/', size)
+	},
+	{
+		// a `(` in a type, checked for a parameter list
+		name: 'ts_type_params_open',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('let a:(b', size)
+	},
+	{
+		// every `)` is escaped, so one url takes the rest of the text
+		name: 'css_url_escapes',
+		lang: 'css',
+		generate: (size) => repeat_to_size('a{b:url(\\)', size)
 	}
 ];

@@ -1,6 +1,7 @@
 import {
 	is_digit,
 	is_hex_digit,
+	is_ident,
 	is_ident_start,
 	is_space,
 	is_upper,
@@ -320,6 +321,12 @@ const lex_rust = (l: Lexer): void => {
 
 		// identifiers, keywords, and the r/b/c string prefixes
 		if (is_ident_start(c)) {
+			// the `$` of a macro repetition, `$(…)*`, where `$name` is an identifier
+			if (c === 36 && !is_ident(text.charCodeAt(i + 1))) {
+				l.leaf(T_PUNCTUATION, i, i + 1);
+				i++;
+				continue;
+			}
 			// the leading `::`-separated path of an attribute (`#[derive`, `#[serde`);
 			// the arguments after it lex with the normal rules below
 			if (attr_path) {

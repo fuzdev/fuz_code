@@ -8,3 +8,4 @@ fix: bash highlighting gets more words and comments right
 - a positional parameter is one digit: `$10` is `$1` and a `0`, and `$1done` is `$1` and plain text
 - a `#` starts a comment right after `;`, `|`, `&`, `<`, `>`, `(`, an opening backtick, or the `)` of a subshell or a `case` pattern (`(a)#c`). Inside `((…))`, `[[ … ]]`, and patterns like `!(#*)` it still takes a blank before it
 - a `#` after an escaped blank (`a\ #b`) starts no comment
+- a line continuation between `function` and the name keeps the name a function

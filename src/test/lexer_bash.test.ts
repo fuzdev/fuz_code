@@ -29,6 +29,19 @@ describe('lexer_bash words', () => {
 		assert.deepEqual(picked('local x=1', ['keyword']), [['keyword', 'local']]);
 	});
 
+	test('a line continuation after `function` keeps the name a function', () => {
+		for (const name of ['foo', 'done']) {
+			assert.deepEqual(
+				picked(`function \\\n${name} { :; }`, ['keyword', 'function']),
+				[
+					['keyword', 'function'],
+					['function', name]
+				],
+				name
+			);
+		}
+	});
+
 	test('function definitions, both styles', () => {
 		assert.deepEqual(picked('greet() { :; }', ['function']), [['function', 'greet']]);
 		assert.deepEqual(picked('function cleanup { :; }', ['keyword', 'function']), [

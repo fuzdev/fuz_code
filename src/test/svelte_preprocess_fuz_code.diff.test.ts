@@ -36,7 +36,7 @@ const parse_component = (
 	code: string,
 	name = 'CodeDiff'
 ): { names: Array<string>; attrs: Map<string, AST.Attribute> } => {
-	const ast = parse(code, { filename: 'Test.svelte', modern: true });
+	const ast = parse(code, { modern: true });
 	const node = ast.fragment.nodes.find(
 		(n): n is AST.Component => n.type === 'Component' && n.name === name
 	);
@@ -73,6 +73,25 @@ describe('svelte_preprocess_fuz_code with CodeDiff', () => {
 			const { names } = parse_component(result);
 			assert.deepEqual(names, ['dangerous_raw_html', 'lang']);
 			assert.strictEqual(raw_html_of(result), render_diff_unified_html(A, B, { lang: 'ts' }));
+		});
+
+		test('keeps a `//` comment before b from taking what follows it', async () => {
+			const result = await run(`${IMPORT}<CodeDiff\n\t{a}\n\t// c\n\t{b}\n\tlang="ts"\n/>`);
+			const { names } = parse_component(result);
+			assert.deepEqual(names, ['dangerous_raw_html', 'lang']);
+			const inline = await run(`${IMPORT}<CodeDiff\n\t{a}\n\t// c\n\t{b} lang="ts" />`);
+			assert.deepEqual(parse_component(inline).names, ['dangerous_raw_html', 'lang']);
+		});
+
+		test('the source map names its source', async () => {
+			for (const filename of ['Test.svelte', '/a/b/Test.svelte', 'C:\\a\\Test.svelte']) {
+				const result = await svelte_preprocess_fuz_code().markup!({
+					content: `${IMPORT}<CodeDiff {a} {b} lang="ts" />`,
+					filename
+				});
+				const map = (result as { map: { sources: Array<string> } }).map;
+				assert.deepEqual(map.sources, ['Test.svelte'], filename);
+			}
 		});
 
 		test('transforms quoted attributes', async () => {
@@ -348,7 +367,7 @@ describe('svelte_preprocess_fuz_code with CodeDiff', () => {
 			assert.notInclude(result, ' b=');
 			assert.lengthOf(result.split('dangerous_raw_html='), 3);
 			assert.include(result, 'diff_cell');
-			parse(result, { filename: 'Test.svelte', modern: true });
+			parse(result, { modern: true });
 		});
 
 		test('Code content named like a diff prop is untouched by the diff path', async () => {

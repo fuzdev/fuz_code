@@ -55,8 +55,8 @@
 <span class="token_punctuation">}</span>
 
 <span class="token_keyword">macro_rules!</span> <span class="token_function">count</span> <span class="token_punctuation">{</span>
-    <span class="token_punctuation">(</span><span class="token_function">$</span><span class="token_punctuation">(</span>$x<span class="token_punctuation">:</span>expr<span class="token_punctuation">),</span><span class="token_operator">*</span><span class="token_punctuation">)</span> <span class="token_operator">=></span> <span class="token_punctuation">{</span>
-        <span class="token_punctuation">[</span><span class="token_function">$</span><span class="token_punctuation">(</span>$x<span class="token_punctuation">),</span><span class="token_operator">*</span><span class="token_punctuation">].</span><span class="token_function">len</span><span class="token_punctuation">()</span>
+    <span class="token_punctuation">($(</span>$x<span class="token_punctuation">:</span>expr<span class="token_punctuation">),</span><span class="token_operator">*</span><span class="token_punctuation">)</span> <span class="token_operator">=></span> <span class="token_punctuation">{</span>
+        <span class="token_punctuation">[$(</span>$x<span class="token_punctuation">),</span><span class="token_operator">*</span><span class="token_punctuation">].</span><span class="token_function">len</span><span class="token_punctuation">()</span>
     <span class="token_punctuation">};</span>
 <span class="token_punctuation">}</span>
 

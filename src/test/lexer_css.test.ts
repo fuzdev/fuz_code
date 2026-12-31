@@ -92,7 +92,13 @@ describe('lexer_css values', () => {
 	});
 
 	test('an unquoted url holds no comments or strings', () => {
-		for (const url of ['url(/img/*.png)', "url( it's.png )", 'URL(a;b{c})']) {
+		for (const url of [
+			'url(/img/*.png)',
+			"url( it's.png )",
+			'URL(a;b{c})',
+			'url(a\\)b;c)',
+			'url(a\\\\)'
+		]) {
 			const text = `a { background: ${url}; color: red; }\nb { color: red; }`;
 			assert.deepEqual(picked(text, ['selector', 'property', 'url', 'comment']), [
 				['selector', 'a'],

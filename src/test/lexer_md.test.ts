@@ -237,6 +237,37 @@ describe('lexer_md raw markup', () => {
 		]);
 	});
 
+	test('a `<script>` or `<title>` after other text on its line takes no content', () => {
+		for (const name of ['script', 'style', 'title', 'textarea']) {
+			const text = `The <${name}> tag\n\n# a\n\n\`b\``;
+			assert.deepEqual(
+				picked(text, ['tag', 'heading', 'inline_code', 'script', 'style', 'lang_js']).slice(0, 1),
+				[['tag', `<${name}>`]],
+				text
+			);
+			assert.deepEqual(picked(text, ['heading', 'inline_code']), [
+				['heading', '# a'],
+				['inline_code', '`b`']
+			]);
+		}
+		// indented, it still starts its line
+		assert.deepEqual(picked('  <script>\nlet a;\n</script>', ['keyword']), [['keyword', 'let']]);
+	});
+
+	test('a `<` before a char that starts no tag name is text', () => {
+		for (const start of ['<-', '<=', '<_a', '<é', '</-']) {
+			const text = `a ${start} b\n\n# c`;
+			assert.deepEqual(
+				tokens_of(text),
+				[
+					['heading', '# c'],
+					['punctuation', '#']
+				],
+				text
+			);
+		}
+	});
+
 	test('markup constructs inside block containers clamp to the line', () => {
 		const text = '> quote <b unterminated\nplain';
 		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);
@@ -244,8 +275,8 @@ describe('lexer_md raw markup', () => {
 	});
 
 	test('attribute entities on later lines survive entity-less earlier tags', () => {
-		// the markup probe cache is shared across the whole document scan
-		// (`MdScanCache.markup`) — entity-less attribute values on earlier lines
+		// the markup probes are shared across the whole document scan
+		// (`start_markup_probes`) — entity-less attribute values on earlier lines
 		// must not lose an entity in a later one
 		assert.deepEqual(picked('<b c="v">x</b>\n\n<i d="&amp;">y</i>', ['entity']), [
 			['entity', '&amp;']

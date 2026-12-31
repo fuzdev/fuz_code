@@ -139,7 +139,7 @@ export const svelte_preprocess_fuz_code = (
 			}
 
 			const s = new MagicString(content);
-			const ast = parse(content, { filename, modern: true });
+			const ast = parse(content, { modern: true });
 
 			// Resolve which local names map to each component
 			const code_names = resolve_component_names(ast, code_imports);
@@ -172,7 +172,8 @@ export const svelte_preprocess_fuz_code = (
 
 			return {
 				code: s.toString(),
-				map: s.generateMap({ hires: true })
+				// Svelte drops a map whose source isn't the file's base name
+				map: s.generateMap({ hires: true, source: filename?.split(/[/\\]/).pop() })
 			};
 		}
 	};
@@ -432,12 +433,10 @@ const transform_code_diff_usage = (
 		replacement = `dangerous_raw_html={'${escape_js_string(html)}'}`;
 	}
 
-	// remove `b` along with the whitespace before it
-	let b_start = b_attr.start;
-	while (b_start > 0 && ' \t\n\r'.includes(options.source[b_start - 1]!)) b_start--;
+	// the whitespace around `b` stays: the newline before it can end a `//` comment
 	transformations.push(
 		{ start: a_attr.start, end: a_attr.end, replacement },
-		{ start: b_start, end: b_attr.end, replacement: '' }
+		{ start: b_attr.start, end: b_attr.end, replacement: '' }
 	);
 };
 

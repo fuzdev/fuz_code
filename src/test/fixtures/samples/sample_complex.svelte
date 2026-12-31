@@ -49,6 +49,10 @@
 	{label}
 {/each}
 
+{#each thing_keys as entry, i (entry[0])}
+	{i}
+{/each}
+
 {#if f(c)}
 	<Thing
 		string_prop="a {f('s')} b"

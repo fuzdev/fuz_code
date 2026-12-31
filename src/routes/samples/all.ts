@@ -237,6 +237,30 @@ export const complex_regex = /^(?:\\/\\*.*?\\*\\/|\\/\\/.*|[^/])+$/;
 
 // string in comment should not be highlighted as string
 // const commented = "this string is in a comment";
+
+// contextual and reserved words as names, and as keywords
+const from = {class: 1, default: [2, {if: true}], from: 3};
+for (const type of [from]) plus?.(type.class, type.from);
+
+export default class E extends Base {
+	accessor count = 0;
+	declare object: object;
+	open?(id: number): Disposable;
+
+	override abstract_method(): void {
+		using resource = this.open?.(this.count);
+		switch (this.count) {
+			default: {
+				const id: SomeType | null = resource ? null : 1;
+				this.#load(String(id));
+			}
+		}
+	}
+
+	async #load<T>(from: string, is?: (value: unknown) => value is T): Promise<T | null> {
+		return is ? null : await import(from);
+	}
+}
 `
 	},
 	rs_complex: {
@@ -461,6 +485,10 @@ pub fn main() {
 	{let label = \`\${k}: \${doubled}\`}
 	{f(v)}
 	{label}
+{/each}
+
+{#each thing_keys as entry, i (entry[0])}
+	{i}
 {/each}
 
 {#if f(c)}
@@ -782,6 +810,8 @@ Since Markdown extends HTML, raw HTML is also styled:
 <div class="container">
 	<p>This HTML is <strong>styled</strong> correctly!</p>
 </div>
+
+A <script> tag named in a sentence takes no content, and \`a <- b\` or a <- b is no tag.
 
 HTML can wrap code blocks:
 

@@ -317,7 +317,6 @@ export interface DiffModel extends DiffRowSource {
 	readonly a: DiffSide;
 	readonly b: DiffSide;
 	readonly lines: Array<DiffLine>;
-	hunk_ranges(context_lines?: number): ReadonlyArray<Readonly<DiffRowRange>>;
 }
 
 /**
@@ -839,9 +838,9 @@ export interface DiffPatchSourceOptions extends DiffSideOptions {
  *
  * Highlighting is approximate. Each run of contiguous hunks is lexed on its
  * own, so a hunk that starts inside a construct opened in the lines before it,
- * such as a block comment, highlights as if the construct weren't open. The
- * built-in Svelte, HTML, and Markdown lexers guess part of that context (see
- * `SyntaxLang.snippet_prefix`), and a wrong guess mis-highlights lines. To
+ * such as a template string, highlights as if the construct weren't open. The
+ * built-in TypeScript, Svelte, HTML, and Markdown lexers guess part of that context
+ * (see `SyntaxLang.snippet_prefix`), and a wrong guess mis-highlights lines. To
  * highlight exactly, fetch both texts and render a `DiffModel`, which
  * `CodeDiff` swaps in without losing its place (see its `hunks` prop).
  *
@@ -863,7 +862,6 @@ export interface DiffPatchSource extends DiffRowSource {
 	readonly a_line_count: number | null;
 	/** How many lines the updated text has, known whenever `a_line_count` is. */
 	readonly b_line_count: number | null;
-	hunk_ranges(context_lines?: number): ReadonlyArray<Readonly<DiffRowRange>>;
 }
 
 /**
