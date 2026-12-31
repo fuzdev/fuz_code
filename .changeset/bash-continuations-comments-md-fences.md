@@ -2,4 +2,9 @@
 '@fuzdev/fuz_code': patch
 ---
 
-fix: bash highlighting keeps a word split by a line continuation whole (`$1\` then `done`), starts a comment at a `#` right after `;`, `|`, `&`, `<`, `>`, a paren, or an opening backtick (`$(echo x;#)`), outside `((…))`, `[[ … ]]`, and patterns like `!(#*)`, reads `<<''` as a heredoc closed by an empty line and closes `<<$$'q'` on `$$q`, and puts a heredoc's opener in its `heredoc` token with CRLF line endings too, Markdown highlighting closes a fence that has spaces or tabs after it, and Rust highlighting counts the digits of `'\u{0___0___4___1}'` without its `_`s
+fix: bash highlighting gets more words and comments right
+
+- word characters right after an expansion, a string, or an escaped char, or after a line continuation that splits a word, are part of the word before them, so the `done` of `${x}done`, of `"a"done`, and of `$1\` with `done` on the next line is no keyword, and the `0` of `${1}0>f` is no file descriptor
+- a positional parameter is one digit: `$10` is `$1` and a `0`, and `$1done` is `$1` and plain text
+- a `#` starts a comment right after `;`, `|`, `&`, `<`, `>`, `(`, an opening backtick, or the `)` of a subshell or a `case` pattern (`(a)#c`). Inside `((…))`, `[[ … ]]`, and patterns like `!(#*)` it still takes a blank before it
+- a `#` after an escaped blank (`a\ #b`) starts no comment
