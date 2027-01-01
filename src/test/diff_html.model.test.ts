@@ -526,6 +526,28 @@ describe('lazy pairing', () => {
 		}
 	});
 
+	// these lines are far enough before their own positions that the search for one
+	// starts among added lines that no later line was compared with. The positions suit
+	// `PAIR_MAX_COST`, and change with it: a lower one puts them out of reach, and a
+	// higher one puts a line in reach that has to be out of it
+	test('a change past the pairing budget pairs lines far before their positions', () => {
+		const step = 5000;
+		const removed = Array.from({ length: 10 }, (_, i) => String.fromCharCode(97 + i).repeat(40));
+		const added = Array.from({ length: removed.length * step }, (_, i) =>
+			String(i).padStart(40, '0')
+		);
+		const positions = removed.map((_, i) => Math.max(0, i * step - step / 2));
+		for (let i = 0; i < removed.length; i++) added[positions[i]!] = removed[i]! + '!';
+		const a = removed.join('\n') + '\n';
+		const model = create_model(a, added.join('\n') + '\n', null);
+		assert.deepEqual(
+			removed.map((_, i) => model.partner(i)),
+			positions.map((c) => removed.length + c)
+		);
+		const far = added.map((text, i) => (i === 3.7 * step ? removed[0]! : '0'.repeat(text.length)));
+		assert.strictEqual(create_model(a, far.join('\n') + '\n', null).partner(0), -1);
+	});
+
 	test('split data-hunk agrees with hunk_ranges', () => {
 		const a = LINES.join('\n') + '\n';
 		const b = a.replace('value_5 ', 'value_five ').replace('value_30 ', 'value_thirty ');

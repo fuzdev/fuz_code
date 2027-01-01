@@ -253,8 +253,8 @@ describe('render_diff_unified_html', () => {
 	});
 
 	test('carriage returns stay in the row text', () => {
-		const a = 'a\r\nb\r\n';
-		const b = 'a\r\nc\r\n';
+		const a = 'a\r\nab\r\n';
+		const b = 'a\r\nac\r\n';
 		const html = render_diff_unified_html(a, b, { lang: 'ts' });
 		assert_unified_diff_valid(html, a, b);
 		assert.strictEqual(marked_text(html), 'bc');
@@ -336,13 +336,70 @@ describe('render_diff_unified_html', () => {
 			assert.strictEqual(marked_text(html), '!'.repeat(5));
 		});
 
-		test('a change past the pairing budget pairs by position', () => {
-			const { a, b } = make_shifted(60);
+		test('a change past the pairing budget pairs each line with the near one it became', () => {
+			const lines = Array.from({ length: 2000 }, (_, i) => `state.old_name.set(${i}, 'k${i}');`);
+			const a = lines.join('\n') + '\n';
+			const b =
+				['if (ok) {', ...lines.map((l) => '\t' + l.replace('old', 'new'))].join('\n') + '\n';
 			const html = render_diff_unified_html(a, b, { lang: null });
-			// by position each line meets its unrelated neighbor, so nothing pairs
-			assert.notInclude(html, '<mark>');
-			assert_unified_diff_valid(html, a, b);
-			assert_split_diff_valid(render_diff_split_html(a, b, { lang: null }), a, b);
+			assert.strictEqual(marked_text(html), 'old'.repeat(2000) + '\tnew'.repeat(2000));
+		});
+
+		test('lines that share only scattered chars get no emphasis', () => {
+			for (const [a, b] of [
+				['return named;', "throw new Error('no');"],
+				[
+					'// Returns the number of lines in the file.',
+					'// How far the scan has gone, for the caller.'
+				],
+				['    a + b', '    }']
+			]) {
+				const html = render_diff_unified_html(a + '\n', b + '\n', { lang: null });
+				assert.notInclude(html, '<mark>', `${a} to ${b}`);
+			}
+		});
+
+		test('short lines pair by the chars they share', () => {
+			const marks = (a: string, b: string): string =>
+				marked_text(render_diff_unified_html(a + '\n', b + '\n', { lang: null }));
+			assert.strictEqual(marks('  5,', '  7,'), '57');
+			assert.strictEqual(marks('a<b', 'a>b'), '<>');
+			assert.strictEqual(marks('\t}', '\t},'), ',');
+			assert.strictEqual(marks('名前', '名称'), '前称');
+			assert.strictEqual(marks('x', 'y'), '');
+			// half the chars agree, and no two neighbors
+			assert.strictEqual(marks('a1b1c1d1', 'a2b2c2d2'), '1b1c1d12b2c2d2');
+			assert.strictEqual(marks('a1b1c1d1e', 'a2b2c2d2e'), '');
+		});
+
+		test('lines that start alike pair when the start and end they share cover half of one', () => {
+			const marks = (a: string, b: string): string =>
+				marked_text(render_diff_unified_html(a + '\n', b + '\n', { lang: null }));
+			assert.strictEqual(marks('root: PathBuf,', 'root: TestDir,'), 'PathBufTestDir');
+			const rest = ' A task that finds the state borrowed, as in a callback,';
+			assert.strictEqual(marks(`process ends.${rest}`, 'process ends.'), rest);
+			// the last word of wrapped prose is not enough
+			assert.strictEqual(
+				marks('floor and the time target are met. Plan accordingly.', 'accordingly.'),
+				''
+			);
+		});
+
+		test('a line longer than 1000 chars gets no emphasis', () => {
+			const marks = (length: number): string => {
+				const line = 'ab '.repeat(length).slice(0, length - 1);
+				return marked_text(render_diff_unified_html(line + 'x\n', line + 'y\n', { lang: null }));
+			};
+			assert.strictEqual(marks(1000), 'xy');
+			assert.strictEqual(marks(1001), '');
+		});
+
+		test('a long line with too many edits is emphasized from the first to the last', () => {
+			// 300 chars change on each side, past the 512 edits that are searched for
+			const line = (char: string): string => `start ${`same ${char.repeat(5)} `.repeat(60)}end`;
+			const html = render_diff_unified_html(line('x') + '\n', line('y') + '\n', { lang: null });
+			assert.lengthOf(html.split('<mark>'), 3);
+			assert.isTrue(marked_text(html).startsWith('xxxxx same xxxxx'));
 		});
 
 		test('a pair that reads as a rewrite gets no emphasis', () => {
@@ -596,6 +653,44 @@ describe('render_diff_split_html', () => {
 
 		test('unrelated blocks are top-aligned with the shorter side padded', () => {
 			assert.deepEqual(rows('aaa\nbbb\nccc\n', '111\n222\n'), ['aaa | 111', 'bbb | 222', 'ccc | ']);
+		});
+
+		test('re-indented lines sit beside the lines they were', () => {
+			const deep = ' '.repeat(16);
+			const a = 'foo(a);\n}\nbar(b);\n';
+			const b = `if (ok) {\n${deep}foo(a);\n${deep}await next;\n${deep}}\n${deep}bar(b);\n`;
+			assert.deepEqual(rows(a, b), [
+				' | if (ok) {',
+				`foo(a); | ${deep}foo(a);`,
+				` | ${deep}await next;`,
+				`} | ${deep}}`,
+				`bar(b); | ${deep}bar(b);`
+			]);
+		});
+
+		test('of equally similar lines, the nearest in indentation pairs', () => {
+			// the missing final newline keeps the two `\t}` from being the same line
+			assert.deepEqual(rows('\t}', '\t\t}\n\t}\n}\n'), [' | \t\t}', '\t} | \t}', ' | }']);
+		});
+
+		test('a blank line pairs only where it costs no other pair', () => {
+			assert.deepEqual(rows('\nfoo(bar);\n', 'foo(baz);\n\t\n'), [
+				' | ',
+				'foo(bar); | foo(baz);',
+				' | \t'
+			]);
+		});
+
+		test('a changed line ending leaves every line beside itself', () => {
+			const a = 'one thing\r\n\r\n}\r\ntwo things\r\n';
+			const b = 'added first\n' + a.replaceAll('\r', '');
+			assert.deepEqual(rows(a, b), [
+				' | added first',
+				'one thing\r | one thing',
+				'\r | ',
+				'}\r | }',
+				'two things\r | two things'
+			]);
 		});
 
 		test('rows pair the same with emphasis off', () => {

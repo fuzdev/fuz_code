@@ -308,10 +308,10 @@ export interface DiffModelOptions {
  * time, so rendering a few rows pairs only the changes they're in.
  *
  * Within a change (a run of removed lines and the added lines after it), lines
- * pair by similarity: of the ways to pair them without crossing, the one with
- * the highest total. Lines too different don't pair, nor do lines over 1000
- * chars. A change so big that comparing its lines costs too much pairs them by
- * position instead.
+ * pair by similarity, which ignores their indentation: of the ways to pair them
+ * without crossing, the one with the highest total. Lines too different don't
+ * pair, nor do lines over 1000 chars. In a change of more than a few hundred lines
+ * a side, a line pairs only with the lines near its own position in the change.
  */
 export interface DiffModel extends DiffRowSource {
 	readonly a: DiffSide;
@@ -320,41 +320,163 @@ export interface DiffModel extends DiffRowSource {
 }
 
 /**
- * The least similar two lines can be and still pair, as the share of both
- * lines' chars that match — `diff_segments`'s `min_similarity`.
+ * The least similar two lines can be and still pair, as the share of their
+ * bigrams (pairs of neighboring chars) that they have in common. Lower pairs lines
+ * that share only a common word or punctuation, and higher loses lines edited in
+ * several places. Lines that share their ends can go down to
+ * `PAIR_ENDS_MIN_SIMILARITY`.
  */
-const PAIR_MIN_SIMILARITY = 0.3;
+const PAIR_MIN_SIMILARITY = 0.4;
 
 /**
- * The most a change's estimated pairing work can be before it pairs its lines
- * by position instead of by similarity. The estimate is the worst case of
- * diffing every removed line against every added one: the sum of their squared
- * combined lengths. At 40 chars a line, a change of 35 lines a side is the
- * largest that pairs by similarity.
+ * The least similarity of two lines that `shares_ends` accepts, such as a line and
+ * the same line with a comment after it, or `a: Foo,` and `a: Bar,`.
  */
-const PAIR_MAX_COST = 8_000_000;
+const PAIR_ENDS_MIN_SIMILARITY = 0.2;
 
 /**
- * `diff_segments` at the pairing threshold: the changed ranges of a removed
- * and an added line, or `null` when the two are too different, or either is
- * too long, to pair. `joined` merges ranges a few matched chars apart, the form
- * to display. Unjoined ranges count the changed chars exactly.
+ * Lines of at most this many chars, trimmed, have too few bigrams to compare: `5,`
+ * and `7,` share none. Two such lines compare by their chars instead, which
+ * agree by chance more often, so the least similarity is higher.
  */
-const pair_segments = (removed: string, added: string, joined: boolean): DiffSegments | null =>
-	diff_segments(removed, added, {
-		min_similarity: PAIR_MIN_SIMILARITY,
-		join_gap: joined ? undefined : 0,
-		// lines similar enough to pair are at most this many edits apart, so
-		// the diff can stop there without changing the answer
-		max_cost: Math.floor((1 - PAIR_MIN_SIMILARITY) * (removed.length + added.length)) + 1
-	});
+const PAIR_SHORT_LENGTH = 8;
+const PAIR_SHORT_MIN_SIMILARITY = 0.5;
+
+/** A line longer than this never pairs. */
+const PAIR_MAX_LENGTH = 1000;
+
+/**
+ * The most chars that can differ between two paired lines for the emphasis to show
+ * which. Past it, everything between the first and last difference is emphasized.
+ * The time to find them grows with its square, so this bounds a diff of long lines
+ * that are all rewritten.
+ */
+const PAIR_MAX_EDITS = 512;
+
+/**
+ * About the most steps that choosing one change's pairs can take. Comparing two
+ * lines is `PAIR_CELL_COST` steps, what two short ones take, and one for each bigram
+ * that they can have in common. A change that needs more compares each removed line
+ * with only the added lines near its own relative position, as many as the steps
+ * allow. This bounds one change, so a diff's worst case is many changes near it.
+ */
+const PAIR_MAX_COST = 10_000_000;
+const PAIR_CELL_COST = 24;
+
+/** The score of two equal lines. Scores are whole, so that equal totals compare as equal. */
+const PAIR_SCORE_MAX = 1_000_000;
+/** The score of two blank lines. Hundreds of them weigh less than any other pair. */
+const PAIR_SCORE_BLANK = 200;
+
+// the step from each cell of the alignment in `pair_change`
+const PAIR_SKIP_REMOVED = 0;
+const PAIR_SKIP_ADDED = 1;
+const PAIR_BOTH = 2;
+
+/** A changed line as the pairing compares it. */
+interface PairLine {
+	/** The line without the whitespace around it, or `null` for a line too long to pair. */
+	text: string | null;
+	/** How many chars of whitespace the line starts with. */
+	indent: number;
+}
+
+const to_pair_line = ({ text }: DiffLine): PairLine =>
+	text.length > PAIR_MAX_LENGTH
+		? { text: null, indent: 0 }
+		: { text: text.trim(), indent: text.length - text.trimStart().length };
+
+/** The mean number of bigrams in `lines`. */
+const mean_bigrams = (lines: Array<PairLine>): number => {
+	let total = 0;
+	for (const { text } of lines) if (text) total += text.length - 1;
+	return total / lines.length;
+};
+
+/**
+ * For each char of the short removed line being compared, a bit for each of its
+ * positions in the line. All zero between lines.
+ */
+const char_positions = new Uint8Array(0x10000);
+
+/**
+ * The length of the longest common subsequence of `b` and the line of `length` chars
+ * in `char_positions`, each at most `PAIR_SHORT_LENGTH` long. It is found a whole row of
+ * the usual table at a time, as the bits of a number, since a change can compare
+ * millions of short lines.
+ */
+const common_chars = (length: number, b: string): number => {
+	let row = 0xff;
+	for (let j = 0; j < b.length; j++) {
+		const matches = row & char_positions[b.charCodeAt(j)]!;
+		row = (row + matches) | (row - matches);
+	}
+	// each zero bit is a char in common
+	let common = 0;
+	for (let rest = ~row & ((1 << length) - 1); rest !== 0; rest &= rest - 1) common++;
+	return common;
+};
+
+/**
+ * Whether the start and the end that `a` and `b` have in common cover half of the
+ * shorter one, with the start at least as long as the end: unrelated lines often end
+ * alike, as wrapped prose and calls like `.unwrap();` do.
+ */
+const shares_ends = (a: string, b: string): boolean => {
+	const length = Math.min(a.length, b.length);
+	let start = 0;
+	while (start < length && a.charCodeAt(start) === b.charCodeAt(start)) start++;
+	let end = 0;
+	while (
+		end < length - start &&
+		a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)
+	) {
+		end++;
+	}
+	return start >= end && 2 * (start + end) >= length;
+};
+
+/**
+ * Scores a removed and an added line that have `shared` bigrams in common, as their
+ * similarity up to `PAIR_SCORE_MAX`, or `0` when they can't pair. Indentation
+ * changes the score only enough to choose between lines that are otherwise as
+ * similar, such as two closing braces. A short `removed` must be in `char_positions`.
+ */
+const pair_score = (removed: PairLine, added: PairLine, shared: number): number => {
+	const a = removed.text;
+	const b = added.text;
+	if (a === null || b === null) return 0;
+	let score: number;
+	if (a === '' || b === '') {
+		if (a !== b) return 0;
+		score = PAIR_SCORE_BLANK;
+	} else {
+		let similarity: number;
+		if (a.length <= PAIR_SHORT_LENGTH && b.length <= PAIR_SHORT_LENGTH) {
+			similarity = (2 * common_chars(a.length, b)) / (a.length + b.length);
+			if (similarity < PAIR_SHORT_MIN_SIMILARITY) return 0;
+		} else {
+			similarity = (2 * shared) / (a.length + b.length - 2);
+			if (
+				similarity < PAIR_MIN_SIMILARITY &&
+				(similarity < PAIR_ENDS_MIN_SIMILARITY || !shares_ends(a, b))
+			) {
+				return 0;
+			}
+		}
+		score = Math.round(similarity * PAIR_SCORE_MAX);
+	}
+	return score - Math.min(Math.abs(removed.indent - added.indent), 100);
+};
 
 /**
  * Pairs the removed lines `[removes_start, adds_start)` of one change with
  * its added lines `[adds_start, end)` as `DiffModel` describes, calling
- * `on_pair` with each pair's indices and display segments. The pairing by
- * similarity is a sequence alignment by dynamic programming. A change past
- * `PAIR_MAX_COST` compares the k-th removed line with only the k-th added line.
+ * `on_pair` with each pair's indices and display segments.
+ *
+ * The pairing is a sequence alignment by dynamic programming, from the last lines
+ * to the first. An index from each bigram to the added lines that hold it gives a
+ * removed line its bigrams in common with all of them at once.
  */
 const pair_change = (
 	lines: Array<DiffLine>,
@@ -367,86 +489,104 @@ const pair_change = (
 	const m = end - adds_start;
 	if (n === 0 || m === 0) return;
 
-	// sum over every combination of (removed length + added length) squared
-	let removed_sum = 0;
-	let removed_squares = 0;
-	for (let r = removes_start; r < adds_start; r++) {
-		const length = lines[r]!.text.length;
-		removed_sum += length;
-		removed_squares += length * length;
-	}
-	let added_sum = 0;
-	let added_squares = 0;
-	for (let c = adds_start; c < end; c++) {
-		const length = lines[c]!.text.length;
-		added_sum += length;
-		added_squares += length * length;
-	}
-	const cost = m * removed_squares + n * added_squares + 2 * removed_sum * added_sum;
+	const removed = lines.slice(removes_start, adds_start).map(to_pair_line);
+	const added = lines.slice(adds_start, end).map(to_pair_line);
 
-	if (n * m === 1 || cost > PAIR_MAX_COST) {
-		for (let k = 0; k < n && k < m; k++) {
-			const segments = pair_segments(
-				lines[removes_start + k]!.text,
-				lines[adds_start + k]!.text,
-				true
-			);
-			if (segments) on_pair(removes_start + k, adds_start + k, segments);
-		}
-		return;
-	}
-
-	// similarity of every combination: the share of both lines' chars
-	// that match, or -1 when the lines are too different to pair
-	const sims = new Float64Array(n * m);
-	for (let r = 0; r < n; r++) {
-		const removed = lines[removes_start + r]!.text;
-		for (let c = 0; c < m; c++) {
-			const added = lines[adds_start + c]!.text;
-			const total = removed.length + added.length;
-			const segments = pair_segments(removed, added, false);
-			let sim = -1;
-			if (segments) {
-				let changed = 0;
-				for (const [start, end] of segments.a_ranges) changed += end - start;
-				for (const [start, end] of segments.b_ranges) changed += end - start;
-				sim = total === 0 ? 1 : 1 - changed / total;
+	// each bigram's added lines in order, flat: a line, then the bigram's count in it
+	const holders: Array<Array<number>> = [];
+	const bigram_ids: Map<number, number> = new Map();
+	for (let c = 0; c < m; c++) {
+		const { text } = added[c]!;
+		if (text === null) continue;
+		for (let i = 1; i < text.length; i++) {
+			const bigram = (text.charCodeAt(i - 1) << 16) | text.charCodeAt(i);
+			let id = bigram_ids.get(bigram);
+			if (id === undefined) {
+				id = holders.length;
+				bigram_ids.set(bigram, id);
+				holders.push([]);
 			}
-			sims[r * m + c] = sim;
+			const held = holders[id]!;
+			if (held.length > 0 && held[held.length - 2] === c) held[held.length - 1]!++;
+			else held.push(c, 1);
 		}
 	}
-	// best[r][c] is the highest total similarity pairing removes r.. with adds c..
-	const stride = m + 1;
-	const best = new Float64Array((n + 1) * stride);
+
+	// each removed line `r` is compared with the `width` added lines at `from(r)`,
+	// which are all of them unless that costs too much
+	const cost = PAIR_CELL_COST + Math.min(mean_bigrams(removed), mean_bigrams(added));
+	const reach = Math.floor(PAIR_MAX_COST / (n * cost) / 2);
+	const width = Math.min(m, 2 * reach + 1);
+	const from = (r: number): number =>
+		Math.max(0, Math.min(m - width, Math.floor(((r + 0.5) * m) / n) - reach));
+
+	// `best[c]` is the highest total score of pairing the removed lines after the
+	// current one with the added lines from `c`, and is updated in place to
+	// include the current one
+	const best = new Float64Array(m + 1);
+	const steps = new Uint8Array(n * width);
+	const shared = new Int32Array(m);
+	const counts = new Int32Array(holders.length);
 	for (let r = n - 1; r >= 0; r--) {
-		for (let c = m - 1; c >= 0; c--) {
-			let value = Math.max(best[(r + 1) * stride + c]!, best[r * stride + c + 1]!);
-			const sim = sims[r * m + c]!;
-			if (sim >= 0) value = Math.max(value, sim + best[(r + 1) * stride + c + 1]!);
-			best[r * stride + c] = value;
+		const start = from(r);
+		const stop = start + width;
+		const line = removed[r]!;
+		const text = line.text ?? '';
+		const ids: Array<number> = [];
+		for (let i = 1; i < text.length; i++) {
+			const id = bigram_ids.get((text.charCodeAt(i - 1) << 16) | text.charCodeAt(i));
+			if (id !== undefined && counts[id]!++ === 0) ids.push(id);
 		}
+		for (const id of ids) {
+			const held = holders[id]!;
+			const count = counts[id]!;
+			counts[id] = 0;
+			// no line before this one is compared with the added lines from `stop`
+			while (held.length > 0 && held[held.length - 2]! >= stop) held.length -= 2;
+			for (let i = held.length - 2; i >= 0 && held[i]! >= start; i -= 2) {
+				shared[held[i]!]! += Math.min(count, held[i + 1]!);
+			}
+		}
+		const short = text.length <= PAIR_SHORT_LENGTH ? text : '';
+		for (let i = 0; i < short.length; i++) char_positions[short.charCodeAt(i)]! |= 1 << i;
+		let diagonal = best[stop]!;
+		for (let c = stop - 1; c >= start; c--) {
+			const below = best[c]!;
+			let value = below;
+			let step = PAIR_SKIP_REMOVED;
+			if (best[c + 1]! > value) {
+				value = best[c + 1]!;
+				step = PAIR_SKIP_ADDED;
+			}
+			const score = pair_score(line, added[c]!, shared[c]!);
+			shared[c] = 0;
+			if (score > 0 && score + diagonal >= value) {
+				value = score + diagonal;
+				step = PAIR_BOTH;
+			}
+			best[c] = value;
+			steps[r * width + c - start] = step;
+			diagonal = below;
+		}
+		for (let i = 0; i < short.length; i++) char_positions[short.charCodeAt(i)] = 0;
+		// the line before this one can be compared with added lines that this one isn't
+		if (r > 0) best.fill(best[start]!, from(r - 1), start);
 	}
-	let r = 0;
+
 	let c = 0;
-	while (r < n && c < m) {
-		const sim = sims[r * m + c]!;
-		// pairing here is on a best path when it reaches this cell's total
-		const paired_total = sim + best[(r + 1) * stride + c + 1]!;
-		if (sim >= 0 && paired_total === best[r * stride + c]) {
-			// non-null: the unjoined call above passed the same similarity gate
-			const segments = pair_segments(
-				lines[removes_start + r]!.text,
-				lines[adds_start + c]!.text,
-				true
-			);
-			if (segments) on_pair(removes_start + r, adds_start + c, segments);
-			r++;
-			c++;
-		} else if (best[(r + 1) * stride + c]! >= best[r * stride + c + 1]!) {
-			r++;
-		} else {
-			c++;
-		}
+	for (let r = 0; r < n; r++) {
+		const start = from(r);
+		if (c < start) c = start;
+		while (c < start + width && steps[r * width + c - start] === PAIR_SKIP_ADDED) c++;
+		if (c === start + width || steps[r * width + c - start] !== PAIR_BOTH) continue;
+		// non-null: neither line is too long, and no similarity is too low
+		const segments = diff_segments(lines[removes_start + r]!.text, lines[adds_start + c]!.text, {
+			max_cost: PAIR_MAX_EDITS,
+			max_length: PAIR_MAX_LENGTH,
+			min_similarity: 0
+		});
+		if (segments) on_pair(removes_start + r, adds_start + c, segments);
+		c++;
 	}
 };
 

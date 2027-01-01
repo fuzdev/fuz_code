@@ -120,10 +120,10 @@ export const VERSION = 2;
 				<code>theme_diff.css</code> alongside <code>theme.css</code>.
 			</p>
 			<p>
-				Within a change, removed lines pair with added lines by similarity, in order, and lines too
-				different stay unpaired. A pair gets the emphasis and shares a row in the split view. A diff
-				of two static strings can be rendered at build time by the preprocessor, described in
-				<TomeLink slug="usage" />.
+				Within a change, removed lines pair with added lines by similarity, in order and whatever
+				their indentation, and lines too different stay unpaired. A pair gets the emphasis and
+				shares a row in the split view. A diff of two static strings can be rendered at build time
+				by the preprocessor, described in <TomeLink slug="usage" />.
 			</p>
 
 			<Code
