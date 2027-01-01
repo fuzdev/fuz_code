@@ -251,6 +251,11 @@ describe('lexer_svelte each', () => {
 		};
 		for (const [expression, context] of [
 			['items as Item[]', 'item'],
+			['items satisfies Item[]', 'item (item.id)'],
+			['items satisfies Map<string, Item>[]', '[k, v], i (k)'],
+			['items as readonly Item[]', 'item'],
+			['items as {a: Item}[]', 'item'],
+			['items as [Item, Item][]', '[a, b]'],
 			['items as unknown as Item[]', 'item, i (item.id)'],
 			['items as Map<string, Item>', '[k, v]'],
 			['items as (() => void)[]', 'item'],
@@ -283,6 +288,28 @@ describe('lexer_svelte each', () => {
 				['keyword', 'as']
 			]
 		);
+	});
+
+	test('a type assertion ends at its tag', () => {
+		const types = ['type_name', 'type_assertion', 'capitalized_identifier', 'lang_ts'];
+		for (const [tag, ts, type] of [
+			['{#await p as Promise<A> then v}', 'p as Promise<A>', 'A'],
+			['{#await p as {a: A} then v}', 'p as {a: A}', 'A'],
+			['{#await p satisfies A[] then v}', 'p satisfies A[]', 'A'],
+			['{@const x = y as {a: A}}', 'x = y as {a: A}', 'A'],
+			['<B c={d as [A]}>', 'd as [A]', 'A'],
+			['{a as A}', 'a as A', 'A'],
+			['{a as [A}', 'a as [A', 'A']
+		] as const) {
+			const text = `${tag}{X}`;
+			const tokens = picked(text, types);
+			assert.deepInclude(tokens, ['lang_ts', ts], text);
+			assert.ok(
+				tokens.some(([t, s]) => s === type && t.startsWith('type_')),
+				text
+			);
+			assert.deepInclude(tokens, ['capitalized_identifier', 'X'], text);
+		}
 	});
 
 	test('a styler without ts still splits at `as`', () => {

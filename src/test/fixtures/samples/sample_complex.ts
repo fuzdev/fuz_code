@@ -174,3 +174,9 @@ export default class E extends Base {
 		return is ? null : await import(from);
 	}
 }
+
+// types after `as` and `satisfies`, up to where the expression goes on
+export const pair = [e, null] as [SomeE, SomeE | null];
+export const key = 'age' as keyof SomeE;
+export const getter = (e as {get?: () => SomeE}).get ?? E;
+export const is_old = (e.age as SomeE['age'] | number) > 99 && (plus as unknown as typeof add)(1, 2) < 3;

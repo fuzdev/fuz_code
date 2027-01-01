@@ -36,9 +36,9 @@ import {
  * `(x: T)`, `let x: T;` and `): T {` are annotations and `{a: b}`, `a ? b : c`,
  * `case x:` and labels are not. The type then lexes in type mode and ends at
  * the first token that can't continue it. A type alias's body lexes the same
- * way. After `as` or `satisfies`, some types lex as values instead, such as
- * `as {a: A}`. It is a heuristic over tokens, not a parse: at statement level, a
- * name that is first on its line before a `:` reads as a label.
+ * way, and so does the type after an `as` or `satisfies`. It is a heuristic over
+ * tokens, not a parse: at statement level, a name that is first on its line before
+ * a `:` reads as a label.
  *
  * Resilience: unterminated strings extend to end of line; unterminated
  * templates, block comments, and interpolations extend to end of window.
@@ -128,7 +128,7 @@ const WORDS: Map<string, number> = words_map(
 // is only a builtin, `object`, or `unique`, and context flags above
 const KIND_MASK = 15;
 const F_CLASS_CTX = 16; // puts the lexer in a class-name context for the next identifier
-const F_AS = 32; // the next identifier is a type assertion
+const F_AS = 32; // a type comes next
 const F_IMPORT = 64;
 const F_VALUE = 128; // value-like keyword — division follows, not a regex literal
 // only the lowercase ones are ever a `builtin` token: a capitalized one is
@@ -142,6 +142,10 @@ const F_TYPE_OP = 4096; // continues a type: after it comes another part of the 
 const F_TYPE_PREFIX = 8192; // starts a type: like `F_TYPE_OP`, but only where a type must follow
 const F_TYPE_ALONE = 16384; // a whole type by itself, so a `:` after it can be a conditional type's
 const F_TYPE_BUILTIN = 32768; // a builtin only in a type, since it's a common name elsewhere
+// starts no type, so an `as` before it is half-typed, with a statement on the next line, or a
+// name, as in `for (const as of a)`
+const F_NO_TYPE = 65536;
+const F_STATEMENT = 131072; // can start a statement with a name or a `{` after it, as no type does
 // the flags the keyword path acts on, tested as one
 const F_CTX = F_CLASS_CTX | F_AS | F_IMPORT | F_BLOCK_INTRO | F_CASE | F_CLASS_BODY;
 
@@ -157,10 +161,21 @@ for (const [flag, words] of [
 	[F_BLOCK_INTRO, 'else try catch finally do static'],
 	[F_CASE, 'case default'],
 	[F_CLASS_BODY, 'class interface'],
-	[F_TYPE_OP, 'extends is in as'],
+	[F_TYPE_OP, 'extends is'],
 	[F_TYPE_PREFIX, 'keyof typeof infer readonly asserts new abstract unique'],
 	[F_TYPE_ALONE, 'this null undefined void true false'],
-	[F_TYPE_BUILTIN, 'object']
+	[F_TYPE_BUILTIN, 'object'],
+	// not `if`, `for`, or `while`: `for (a: A): B` is a method in a type. Nor `abstract`, for
+	// `abstract new () => A`
+	[
+		F_STATEMENT,
+		'async await class const declare enum export function import interface let return throw type var'
+	],
+	[
+		F_NO_TYPE,
+		'await break case class continue debugger default delete do enum export for function if in ' +
+			'instanceof interface let of return switch throw try type var while yield'
+	]
 ] as const) {
 	for (const word of words.split(' ')) WORDS.set(word, (WORDS.get(word) ?? 0) | flag);
 }
@@ -628,6 +643,56 @@ const can_open_params = (text: string, i: number, end: number): boolean => {
 	return next === 58 || next === 63 || next === 44 || next === 61 || next === 41 || next === 47;
 };
 
+/**
+ * Whether the `F_STATEMENT` word at `start`, in a type, starts a statement, so the type is
+ * half-typed, as in `a as {` before a line `const b = 1`. The word is first on its line, with a
+ * name or a `{` after it on that line, where a member or a parameter of that name has a `:`, a
+ * `?`, a `(`, or a `<`. `type is A` and `type extends A` are types, and so is the `const A` of
+ * type parameters, which `prev_code` tells.
+ */
+const is_statement_in_type = (
+	text: string,
+	start: number,
+	word_end: number,
+	end: number,
+	prev_code: number
+): boolean => {
+	let i = word_end;
+	while (i < end && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i++;
+	if (i === word_end || i >= end) return false;
+	return (
+		(text.charCodeAt(i) === 123 ||
+			(is_operand_name(text, i, end) &&
+				!(text.startsWith('extends', i) && !is_ident(text.charCodeAt(i + 7))))) &&
+		!((prev_code === 60 || prev_code === 44) && text.startsWith('const', start)) &&
+		starts_line(text, start)
+	);
+};
+
+/**
+ * Whether the `<` at `i`, after a complete type, opens type arguments rather than compares,
+ * as in `a as number < b`. Only a name takes them, or an `import('a')`, and no lowercase
+ * builtin or keyword like `null` does, unless it's a member, as in `a.object<B>`.
+ */
+const can_open_type_args = (text: string, i: number): boolean => {
+	let end = i;
+	while (end > 0 && is_space(text.charCodeAt(end - 1))) end--;
+	const c = text.charCodeAt(end - 1);
+	if (c === 41) {
+		// an import's, by the quote before it, and not the `)` of `(A | B)`
+		const quote = text.charCodeAt(end - 2);
+		return quote === 39 || quote === 34;
+	}
+	if (!is_ident(c)) return c === 47; // a comment could hide a name
+	let start = end - 1;
+	while (start > 0 && is_ident(text.charCodeAt(start - 1))) start--;
+	return (
+		is_upper(text.charCodeAt(start)) ||
+		text.charCodeAt(start - 1) === 46 ||
+		(WORD_INDEX.find(text, start, end) & (F_BUILTIN | F_TYPE_BUILTIN | F_TYPE_ALONE)) === 0
+	);
+};
+
 /** Scans a multi-char operator at `i`, returning its length. */
 const scan_operator = (text: string, i: number, end: number): number => {
 	const c = text.charCodeAt(i);
@@ -686,7 +751,7 @@ const R_INTERP = 1; // `${…}` body → close the interpolation, resume its tem
 const R_CLASS_GENERIC = 2; // `Foo<…>` in a class-name chain → advance the window
 const R_GENERIC_CALL = 3; // `foo<…>(…)` args → close the generic, advance
 const R_TYPE_ANNO = 4; // `: type` body → close the type, advance to where it ended
-const R_TYPE_BARE = 6; // a type with no container (alias body, `as` tail) → advance
+const R_TYPE_BARE = 6; // a type with no container (after `as`, an alias's body) → advance
 const R_TEMPLATE = 5; // a template literal in a window → advance past it
 
 /**
@@ -731,6 +796,8 @@ interface TsFrame {
 	 * counts its open `(`/`[`/`{`s.
 	 */
 	self_type: boolean;
+	/** A self-ending type: its open `{`s. With none, a `}` ends the type, whatever `depth` is. */
+	braces: number;
 	/** A self-ending type: its open `<`s outside every bracket. */
 	angle: number;
 	/** A self-ending type: whether another part of the type must follow. */
@@ -792,6 +859,7 @@ const create_ts_frame = (): TsFrame => ({
 	ret_a: 0,
 	ret_b: 0,
 	self_type: false,
+	braces: 0,
 	angle: 0,
 	expect: false,
 	extended: false,
@@ -853,9 +921,9 @@ const mac_push_window = (
 };
 
 /**
- * Pushes a type-mode window from `from` that finds its own end, which the
- * finalize reads from `ret_a`. `expect` is whether a type must start at `from`
- * (after `:` or `=`) or may only continue (after an `as Foo`).
+ * Pushes a type-mode window from `from`, where a type must start, that finds its
+ * own end, which the finalize reads from `ret_a`. `as_ctx` is whether an `as` or
+ * `satisfies` is before it, so that a name it starts with is a `type_assertion`.
  */
 const mac_push_type = (
 	mac: TsMachine,
@@ -863,13 +931,15 @@ const mac_push_type = (
 	to: number,
 	ret: number,
 	ret_b: number,
-	expect: boolean
+	as_ctx: boolean
 ): void => {
 	mac_push_window(mac, from, to, true, ret, to, ret_b, 0, 0);
 	const f = mac.stack[mac.sp - 1]!;
 	f.self_type = true;
+	f.braces = 0;
 	f.angle = 0;
-	f.expect = expect;
+	f.as_ctx = as_ctx;
+	f.expect = true;
 	f.extended = false;
 	f.cond = 0;
 };
@@ -1019,12 +1089,13 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				return true;
 			}
 			if (self_type && frame.depth === 0 && frame.angle === 0) {
-				// a name where the type is complete starts something else, unless
-				// it is a word that continues a type (`extends`, `is`)
-				const flags = WORD_INDEX.find(text, start, ident_end);
-				const type_op =
-					(flags & F_TYPE_OP) !== 0 || (frame.expect && (flags & F_TYPE_PREFIX) !== 0);
-				if (!frame.expect && !type_op) {
+				// a name where the type is complete starts something else, unless it is
+				// a word on the same line that continues a type (`extends`, `is`)
+				const flags = prev === P_DOT ? 0 : WORD_INDEX.find(text, start, ident_end);
+				const type_op = frame.expect
+					? (flags & (F_TYPE_OP | F_TYPE_PREFIX)) !== 0
+					: (flags & F_TYPE_OP) !== 0 && !starts_line(text, start);
+				if (frame.expect ? as_ctx && (flags & F_NO_TYPE) !== 0 : !type_op) {
 					frame.ret_a = start;
 					mac.level_sp = level_sp;
 					return true;
@@ -1049,6 +1120,16 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 
 			const word = c === 35 ? 0 : WORD_INDEX.find(text, start, ident_end);
 			let kind = was_dot ? 0 : word & KIND_MASK;
+			if (
+				self_type &&
+				kind !== 0 &&
+				(word & F_STATEMENT) !== 0 &&
+				is_statement_in_type(text, start, ident_end, to, before_code)
+			) {
+				frame.ret_a = start;
+				mac.level_sp = level_sp;
+				return true;
+			}
 			if (kind !== 0) {
 				// before a `:` or a `?:`, any word can be the name of a property, a parameter, or a
 				// tuple element, and is no keyword there
@@ -1061,13 +1142,15 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				if (colon_c === 63) colon_c = text.charCodeAt(++colon);
 				if (colon_c === 58 && colon < to) {
 					if (type_mode) {
-						// `null` in `A extends B ? null : C` is a type
+						// `null` in `A extends B ? null : C` is a type, and so is the `const` of
+						// `a ? b as const : c`
 						if (
-							(word & F_TYPE_ALONE) === 0 ||
-							before_code === 123 ||
-							before_code === 44 ||
-							before_code === 59 ||
-							before_code === 91
+							!was_as_ctx &&
+							((word & F_TYPE_ALONE) === 0 ||
+								before_code === 123 ||
+								before_code === 44 ||
+								before_code === 59 ||
+								before_code === 91)
 						) {
 							kind = 0;
 						}
@@ -1123,30 +1206,14 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 
 			if (was_as_ctx && kind === 0 && c !== 35) {
-				// `x as Foo` — but `as unknown`/`as string` keep their builtin type
-				const builtin = (word & F_BUILTIN) !== 0;
-				// what follows may continue the type: `as Foo<T>`, `as A | B`. A lowercase
-				// builtin takes no type arguments, so a `<` after one compares
-				const tail = type_mode ? 0 : text.charCodeAt(skip_space(text, ident_end, to));
-				const continues =
-					tail === 91 || tail === 124 || tail === 38 || (tail === 60 && (!builtin || is_upper(c)));
-				if (!builtin || continues) {
-					l.leaf(
-						!builtin ? T_TYPE_ASSERTION : is_upper(c) ? T_CAPITALIZED : T_BUILTIN,
-						start,
-						ident_end
-					);
-					if (!continues) continue;
-					frame.i = i;
-					frame.prev = prev;
-					frame.prev_code = prev_code;
-					frame.class_ctx = false;
-					frame.as_ctx = false;
-					frame.import_ctx = false;
-					mac.level_sp = level_sp;
-					mac_push_type(mac, ident_end, to, R_TYPE_BARE, 0, false);
-					return false;
-				}
+				// `x as Foo`, but `as unknown` and `as string` keep their builtin type
+				const builtin = (word & (F_BUILTIN | F_TYPE_BUILTIN)) !== 0;
+				l.leaf(
+					!builtin ? T_TYPE_ASSERTION : is_upper(c) ? T_CAPITALIZED : T_BUILTIN,
+					start,
+					ident_end
+				);
+				continue;
 			}
 
 			// keyword classification (with contextual lookaheads)
@@ -1225,13 +1292,20 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 					case K_INFIX:
 					case K_AS: {
 						const next = skip_space(text, ident_end, to);
+						const first = text.charCodeAt(start);
 						// the `}` of a pattern or an object is an operand too, though never an `is`'s,
-						// and so is the `*` or `default` of a module rename
+						// and so is the `*` or `default` of a module rename. A line break before any
+						// but an `of` ends the statement, unless it's a rename's
 						const operand =
-							has_operand ||
-							(before_code === 125 && text.charCodeAt(start) !== 105) ||
+							((has_operand || (before_code === 125 && first !== 105)) &&
+								(first === 111 || !starts_line(text, start))) ||
 							(kind === K_AS && is_module_rename(text, start, levels[level_sp]!));
-						if (!is_infix_word_name(text, next, operand)) {
+						const n = text.charCodeAt(next);
+						// a type can start with these, but not after an `as` with no operand, which is a
+						// variable: `as[0]`, `as < b`, `as - b`
+						const is_variable =
+							!operand && !type_mode && (word & F_AS) !== 0 && (n === 91 || n === 60 || n === 45);
+						if (!is_variable && !is_infix_word_name(text, next, operand)) {
 							keyword_id = kind === K_AS ? T_SPECIAL_KEYWORD : T_KEYWORD;
 						}
 						break;
@@ -1278,7 +1352,17 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						if ((word & F_CLASS_CTX) !== 0) class_ctx = true;
 						// `as` renames in a specifier list or after `* as`, never asserts
 						if ((word & F_AS) !== 0 && !is_module_rename(text, start, levels[level_sp]!)) {
-							as_ctx = true;
+							if (type_mode) {
+								as_ctx = true; // the `as` of a mapped type
+							} else {
+								frame.i = i;
+								frame.class_ctx = false;
+								frame.as_ctx = false;
+								frame.import_ctx = false;
+								mac.level_sp = level_sp;
+								mac_push_type(mac, ident_end, to, R_TYPE_BARE, 0, true);
+								return false;
+							}
 						}
 						if ((word & F_IMPORT) !== 0) import_ctx = true;
 						if ((word & F_BLOCK_INTRO) !== 0) prev_code = PC_BLOCK_INTRO;
@@ -1648,7 +1732,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						frame.as_ctx = false;
 						frame.import_ctx = false;
 						mac.level_sp = level_sp;
-						mac_push_type(mac, type_start, to, R_TYPE_ANNO, type_start, true);
+						mac_push_type(mac, type_start, to, R_TYPE_ANNO, type_start, false);
 						return false;
 					}
 				}
@@ -1757,6 +1841,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						frame.params = !is_import && b !== 124 && b !== 38 && can_open_params(text, i, to);
 					}
 					frame.depth++;
+					if (c === 123) frame.braces++;
 				} else if (c === 59 || c === 44) {
 					// `;` also ends a type left open at a `<`
 					if (top && (c === 59 || frame.angle === 0)) {
@@ -1765,7 +1850,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						return true;
 					}
 				} else {
-					if (top) {
+					// half-typed, as in `{a as [B}`, a `}` can close more than the type opened
+					if (top || (c === 125 && --frame.braces < 0)) {
 						frame.ret_a = i;
 						mac.level_sp = level_sp;
 						return true;
@@ -1831,14 +1917,22 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						frame.as_ctx = false;
 						frame.import_ctx = false;
 						mac.level_sp = level_sp;
-						mac_push_type(mac, i + 1, to, R_TYPE_BARE, 0, true);
+						mac_push_type(mac, i + 1, to, R_TYPE_BARE, 0, false);
 						return false;
 					}
 				}
-			} else if (self_type && frame.depth === 0) {
+			} else if (self_type) {
+				if (c === 60) next_code = 60; // for `is_statement_in_type`
+			}
+			if (self_type && frame.depth === 0) {
 				// the `>=` of `let a: B<C>= d` is a closer and then the `=`
 				if (c === 62 && frame.angle > 0 && text.charCodeAt(i + op_len - 1) === 61) op_len--;
 				if (c === 60 && op_len === 1) {
+					if (frame.angle === 0 && !frame.expect && !can_open_type_args(text, i)) {
+						frame.ret_a = i;
+						mac.level_sp = level_sp;
+						return true;
+					}
 					frame.angle++;
 				} else if (c === 62 && text.charCodeAt(i + op_len - 1) === 62) {
 					// `>`, `>>`, `>>>` close that many

@@ -596,6 +596,306 @@ describe('lexer_ts type syntax', () => {
 		]);
 	});
 
+	// every name that is a type starts with an `A`, and every other capitalized one with an `X`
+	const AS_TYPES = ['builtin', 'type_name', 'type_assertion', 'class_name'];
+	const AS_VALUES = ['capitalized_identifier', 'constant', 'type_annotation'];
+	const assert_as_types = (text: string): void => {
+		const names = text.match(/\b[AX]\w*/g)!;
+		assert.deepEqual(
+			picked(text, AS_TYPES).flatMap(([, name]) => (/^[AX]/.test(name) ? [name] : [])),
+			names.filter((name) => name.startsWith('A')),
+			text
+		);
+		assert.deepEqual(
+			picked(text, AS_VALUES).map(([, name]) => name),
+			names.filter((name) => name.startsWith('X')),
+			text
+		);
+		assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'ts')), [], text);
+	};
+
+	test('a whole type follows `as` and `satisfies`', () => {
+		for (const type of [
+			'A',
+			'{a: A; b(): Ab} | Ac',
+			'[A, b?: Ab, ...Ac[]]',
+			'(A | Ab)[]',
+			'| A | Ab',
+			'readonly A[]',
+			'keyof A',
+			'keyof typeof A',
+			"(typeof A)[number]['b']",
+			"import('a').A<Ab>",
+			"import('a')<A>",
+			'a.object<A>',
+			'a.A.Ab<Ac>',
+			'null | A',
+			'(a: A, b?: Ab) => Ac',
+			'new (a: A) => Ab',
+			'<Aa>(a: Aa) => Ab',
+			'A extends Ab ? Ac : Ad',
+			'{[Aa in keyof Ab as Ac<Aa>]: Ab[Aa]}',
+			'`a` | A',
+			'-1 | A',
+			'/* c */ {a: A}',
+			'// c\n[A]',
+			'A /* c */ <Ab>'
+		]) {
+			assert_as_types(`x as ${type}; X`);
+			assert_as_types(`x satisfies ${type}; X`);
+			assert_as_types(`f(x as ${type}, X)`);
+			assert_as_types(`x = a ? b as ${type} : X`);
+			assert_as_types(`\`\${x as ${type}}\` + X`);
+			assert_as_types(`x as unknown as ${type}; X`);
+			assert_as_types(`x as ${type} satisfies A; X`);
+		}
+	});
+
+	test('a type after `as` ends where the expression goes on', () => {
+		for (const text of [
+			'a as A && b < X',
+			'a as A[] || X',
+			'a as {a: A} ?? X',
+			'a as any ?? X',
+			'a as A ? X : Xb',
+			'a as A[] ? X : Xb',
+			'(a as A)(X)',
+			'(a as {a: A}).b(X)',
+			'(a as A[])[X]',
+			'a as A === X',
+			'a as A > X',
+			'a as {a: A} + X',
+			'a as [A] < X',
+			'a as {a: A} < X',
+			'a as A<Ab> < X',
+			'a as A | number < X',
+			'a as null < X',
+			'a as undefined < X',
+			'a as (A | Ab) < X',
+			'a as A in X',
+			'a as A[] in X',
+			'a as A instanceof b && X',
+			'a as {a: A} / X / 2',
+			'a as A\n[X]',
+			'a as A[]\n[X] = b',
+			'a as A\n/X/.test(b)',
+			'a as string\n(X)',
+			'a as A\nis(X)',
+			'a as A[]\nX()',
+			'for (const a of b as A[]) { X }',
+			'for (const a in b as A) { X }',
+			'if (a as A) { X }',
+			'case_: switch (a) { case b as A: { X } }',
+			'a = b as A, X',
+			'({a: b as {c: A}, d: X})',
+			'const f = (a) => a as [A]\nconst b = X',
+			'a as const\nX',
+			'x = a ? b as const : X'
+		]) {
+			assert_as_types(text);
+		}
+		// what is after the type is a value, so this divides
+		assert.deepEqual(picked('a as {b: c} / 2 / 3', ['regex']), []);
+		assert.deepEqual(picked('a as {b: c}\n/re/.test(d)', ['regex']), []);
+	});
+
+	test('`as const` is a keyword, and ends at the `const`', () => {
+		const types = ['keyword', 'special_keyword', 'function', 'type_assertion'];
+		for (const text of ['a as const;', 'x = a ? b as const : c', 'case_: f(a as const)']) {
+			assert.deepInclude(picked(text, types), ['keyword', 'const'], text);
+			assert.deepEqual(picked(text, ['type_assertion']), [], text);
+		}
+		assert.deepEqual(picked('a as const satisfies (A | B)', types), [
+			['special_keyword', 'as'],
+			['keyword', 'const'],
+			['keyword', 'satisfies']
+		]);
+	});
+
+	test('`as object` is a builtin', () => {
+		for (const text of ['f(a as object)', 'a as object | null', 'x = a ? b as object : c']) {
+			assert.deepEqual(picked(text, ['builtin', 'type_assertion']), [['builtin', 'object']], text);
+		}
+	});
+
+	test('a half-typed `as` takes in no statement', () => {
+		for (const text of [
+			'a as\nclass B { c: A }',
+			'a as\ninterface B { c: A }',
+			'a as\ntype B = {c: A}',
+			'a as\nexport class B { c: A }',
+			'a as\nreturn {b: X}',
+			'a as\nconst b: A = X',
+			'a as\nfunction f(b: A): A { X }'
+		]) {
+			const names = picked(text, ['type_name', 'capitalized_identifier']).map(([, name]) => name);
+			assert.deepEqual(names, text.match(/\b[AX]\b/g), text);
+		}
+		assert.deepEqual(picked('a as\nreturn /re/.test(b)', ['regex']), [['regex', '/re/']]);
+	});
+
+	test('a statement on a new line ends a half-typed type', () => {
+		const types = ['type_name', 'capitalized_identifier', 'type_annotation'];
+		for (const open of [
+			'a as {',
+			'a as [b',
+			'a as {c: d<e',
+			'let a: {',
+			'let a: (b: c',
+			'let a:'
+		]) {
+			for (const [statement, expected] of [
+				['const b = X', []],
+				['let b = X', []],
+				['return X', []],
+				['return {b: X}', []],
+				['throw X', []],
+				['await b(X)', []],
+				['enum b { X }', []],
+				['export default X', []],
+				["import {X} from 'a'", []],
+				['type b = A; X', []],
+				['function b(c: A) { X }', [': A']],
+				['async function b(c: A) { X }', [': A']],
+				['declare const b: A; X', [': A']],
+				['interface b { c: A } X', [': A']],
+				['class b { c: A } X', [': A']]
+			] as Array<[string, Array<string>]>) {
+				const text = `${open}\n\t${statement}`;
+				const tokens = picked(text, types).filter(([, s]) => /[AX]$/.test(s) && s.length < 4);
+				assert.deepEqual(
+					tokens,
+					[
+						...expected.map((s) => ['type_annotation', s]),
+						...(statement.includes('A') ? [['type_name', 'A']] : []),
+						['capitalized_identifier', 'X']
+					],
+					text
+				);
+			}
+		}
+	});
+
+	test('a type goes on at a word on a new line that names or starts a part of it', () => {
+		const members = 'async await class const declare enum export function import interface let';
+		for (const word of `${members} return throw type var`.split(' ')) {
+			assert_as_types(`x as {\n${word}: A\n${word}?: Ab\nreadonly ${word}: Ac\n}; X`);
+			assert_as_types(`x as {\n${word}(a: A): Ab\n${word}?(): Ac\n${word}<Aa>(a: Aa): Ad\n}; X`);
+			assert_as_types(`x as {\n${word}\na: A\n}; X`);
+			assert_as_types(`x as (\n${word}: A,\n${word}?: Ab\n) => Ac; X`);
+			assert_as_types(`x as [\n${word}: A,\n${word}?: Ab\n]; X`);
+		}
+		for (const type of [
+			"\nimport('a').A",
+			"\n| import('a').A\n| typeof\nimport('b').Ab",
+			"{\na:\nimport('a').A\nb: Ab\n}",
+			'{\nnew (a: A): Ab\n(a: Ac): Ad\n[a: A]: Ab\nget a(): A\nset a(b: Ab)\n}',
+			'abstract\nnew () => A',
+			'<\nconst Aa extends A,\nconst Ab\n>(a: Aa) => Ab',
+			'<\n// c\nconst Aa\n>(a: Aa) => A',
+			'(type: A) =>\ntype is Ab',
+			'{a: b extends A ?\ntype extends Ab ? A : Ac : Ad}',
+			'{[\ntype in keyof A]: Ab}'
+		]) {
+			assert_as_types(`x as ${type}; X`);
+		}
+	});
+
+	test('a word after a `.` in a type is a name', () => {
+		for (const text of [
+			'let a = b as z.infer<typeof c>',
+			'let a: z.infer<typeof c>',
+			'type D = z.infer<typeof c>',
+			'let a: z.extends'
+		]) {
+			assert.deepEqual(
+				picked(`${text}\nclass B { c: A }`, ['class_name', 'type_name']).slice(-2),
+				[
+					['class_name', 'B'],
+					['type_name', 'A']
+				],
+				text
+			);
+			assert.deepEqual(picked(`${text}\nd = () => 1`, ['function_variable']), [
+				['function_variable', 'd']
+			]);
+		}
+	});
+
+	test('the `as` of a mapped type asserts', () => {
+		assert.deepEqual(picked('type T = {[K in keyof A as Foo<K>]: B}', ['type_assertion']), [
+			['type_assertion', 'Foo']
+		]);
+	});
+
+	test('an `as` with no operand is a variable', () => {
+		for (const text of [
+			'as[X]',
+			'f(as[0], X)',
+			'if (as < X) {}',
+			'(as - X)',
+			'for (const as of [X]) {}',
+			'for (const as in X) {}'
+		]) {
+			assert.deepEqual(
+				picked(text, ['type_name', 'type_assertion', 'capitalized_identifier']),
+				[['capitalized_identifier', 'X']],
+				text
+			);
+		}
+		assert.deepEqual(picked('as[0]; as < b; as - b;', ['special_keyword']), []);
+		assert.deepEqual(picked('class A { as<T>(a: T) {} }', ['function']), [['function', 'as']]);
+		// `as [` is a mapped type's, where what is before it can end in a `>`
+		assert.deepEqual(
+			picked('type T = {[K in Exclude<A, B> as [C]]: D}', ['special_keyword', 'function']),
+			[['special_keyword', 'as']]
+		);
+	});
+
+	test('a line break ends a type before `is`, `in`, `as`, and `extends`', () => {
+		for (const word of ['is', 'in', 'as', 'extends']) {
+			const text = `interface A {\n\ta: B\n\t${word}: ID\n}`;
+			assert.deepEqual(
+				picked(text, ['type']),
+				[
+					['type', 'B'],
+					['type', 'ID']
+				],
+				text
+			);
+		}
+	});
+
+	test('an infix word after a line break calls what it names', () => {
+		const types = ['keyword', 'special_keyword', 'function', 'type_name'];
+		assert.deepEqual(picked('a = b\nsatisfies(c, D)', types), [['function', 'satisfies']]);
+		assert.deepEqual(picked('a = b\nis(c, D)', types), [['function', 'is']]);
+		// an `of` is still the loop's
+		assert.deepEqual(picked('for (const a\n\tof (b)) {}', types), [
+			['special_keyword', 'for'],
+			['keyword', 'const'],
+			['keyword', 'of']
+		]);
+	});
+
+	test('a `}` that opens nothing ends a half-typed type', () => {
+		for (const type of ['[A', '(A', 'A<Ab', '(a: A']) {
+			assert.deepEqual(
+				picked(`\`\${x as ${type}}\`; X`, ['interpolation', 'capitalized_identifier']),
+				[
+					['interpolation', `\${x as ${type}}`],
+					['capitalized_identifier', 'X']
+				],
+				type
+			);
+		}
+		assert.deepEqual(picked('`${(a: [A}`; X', ['interpolation']), [['interpolation', '${(a: [A}']]);
+		// even where the lex before left a type with open braces at the same depth, whose frame
+		// is used again
+		picked('`${x as ' + '{'.repeat(99), []);
+		assert.deepEqual(picked('`${x as [A}`', ['interpolation']), [['interpolation', '${x as [A}']]);
+	});
+
 	test('a `[` on a new line after a complete type starts a statement', () => {
 		const types = ['builtin', 'type_name', 'type_assertion', 'capitalized_identifier'];
 		assert.deepEqual(picked('x as any\n[Foo] = X', types), [

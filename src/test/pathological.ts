@@ -464,5 +464,29 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'md_code_span_split_runs_lines',
 		lang: 'md',
 		generate: (size) => repeat_to_size('*a \\```\n', size)
+	},
+	{
+		// every `as` starts a type, and every `<` after one looks back for the name before it
+		name: 'ts_as_dense',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('a as b | string   < c satisfies d\n', size)
+	},
+	{
+		// types that never close, each holding the next
+		name: 'ts_as_open',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('a as {b: [c<', size)
+	},
+	{
+		// types that never close, each ended by the statement on the next line
+		name: 'ts_half_typed_types',
+		lang: 'ts',
+		generate: (size) => repeat_to_size('let a: {b: [\nconst   c as [\n', size)
+	},
+	{
+		// a type in each expression that never closes before the expression does
+		name: 'svelte_as_open',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('{a as [b}', size)
 	}
 ];

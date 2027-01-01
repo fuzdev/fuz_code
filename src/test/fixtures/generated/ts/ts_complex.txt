@@ -1,23 +1,23 @@
 === STATS ===
-Sample length: 3525 characters
-Total tokens: 783
+Sample length: 3860 characters
+Total tokens: 850
 
 Token types (29 unique):
-  punctuation: 245
-  operator: 127
-  keyword: 77
-  special_keyword: 56
-  builtin: 38
+  punctuation: 267
+  operator: 139
+  keyword: 85
+  special_keyword: 66
+  builtin: 40
   type_annotation: 36
   type: 36
   function: 31
-  string: 25
-  number: 19
-  type_name: 14
+  string: 27
+  number: 23
+  type_name: 18
   class_name: 13
-  comment: 12
+  comment: 13
   interpolation_punctuation: 8
-  capitalized_identifier: 7
+  capitalized_identifier: 8
   template_punctuation: 6
   boolean: 5
   interpolation: 4
@@ -25,8 +25,8 @@ Token types (29 unique):
   decorator: 3
   at: 3
   template_string: 3
+  type_assertion: 3
   function_variable: 2
-  type_assertion: 2
   regex: 2
   regex_source: 2
   regex_flags: 1
@@ -817,3 +817,70 @@ Token types (29 unique):
 3517-3519  punctuation               );
 3521-3522  punctuation               }
 3523-3524  punctuation               }
+3526-3597  comment                   // types after `as` and `satisfies`, up to where the expression goes on
+3598-3604  special_keyword           export
+3605-3610  keyword                   const
+3616-3617  operator                  =
+3618-3619  punctuation               [
+3620-3621  punctuation               ,
+3622-3626  keyword                   null
+3626-3627  punctuation               ]
+3628-3630  special_keyword           as
+3631-3632  punctuation               [
+3632-3637  type_name                 SomeE
+3637-3638  punctuation               ,
+3639-3644  type_name                 SomeE
+3645-3646  operator                  |
+3647-3651  keyword                   null
+3651-3653  punctuation               ];
+3654-3660  special_keyword           export
+3661-3666  keyword                   const
+3671-3672  operator                  =
+3673-3678  string                    'age'
+3679-3681  special_keyword           as
+3682-3687  keyword                   keyof
+3688-3693  type_name                 SomeE
+3693-3694  punctuation               ;
+3695-3701  special_keyword           export
+3702-3707  keyword                   const
+3715-3716  operator                  =
+3717-3718  punctuation               (
+3720-3722  special_keyword           as
+3723-3724  punctuation               {
+3727-3729  operator                  ?:
+3730-3732  punctuation               ()
+3733-3735  operator                  =>
+3736-3741  type_name                 SomeE
+3741-3744  punctuation               }).
+3748-3750  operator                  ??
+3751-3752  capitalized_identifier    E
+3752-3753  punctuation               ;
+3754-3760  special_keyword           export
+3761-3766  keyword                   const
+3774-3775  operator                  =
+3776-3777  punctuation               (
+3778-3779  punctuation               .
+3783-3785  special_keyword           as
+3786-3791  type_assertion            SomeE
+3791-3792  punctuation               [
+3792-3797  string                    'age'
+3797-3798  punctuation               ]
+3799-3800  operator                  |
+3801-3807  builtin                   number
+3807-3808  punctuation               )
+3809-3810  operator                  >
+3811-3813  number                    99
+3814-3816  operator                  &&
+3817-3818  punctuation               (
+3823-3825  special_keyword           as
+3826-3833  builtin                   unknown
+3834-3836  special_keyword           as
+3837-3843  keyword                   typeof
+3847-3849  punctuation               )(
+3849-3850  number                    1
+3850-3851  punctuation               ,
+3852-3853  number                    2
+3853-3854  punctuation               )
+3855-3856  operator                  <
+3857-3858  number                    3
+3858-3859  punctuation               ;
