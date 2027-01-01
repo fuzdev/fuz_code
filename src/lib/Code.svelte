@@ -76,15 +76,12 @@ props go on the `<code>`.
 			syntax_styler?: SyntaxStyler;
 			/**
 			 * Optional snippet to customize how the styled markup is rendered.
-			 * Receives the generated HTML string as a parameter. It isn't used when
-			 * `content` renders as plain text (see `lang`).
+			 * Receives the generated HTML string as a parameter.
 			 */
 			children?: Snippet<[markup: string]>;
 		} = $props();
 
 	const language_supported = $derived(lang !== null && syntax_styler.has_lang(lang));
-
-	const styling_disabled = $derived(lang === null || !language_supported);
 
 	// DEV-only validation warnings
 	if (DEV) {
@@ -101,19 +98,16 @@ props go on the `<code>`.
 		});
 	}
 
-	const html_content = $derived.by(() => {
-		if (dangerous_raw_html != null) return dangerous_raw_html;
-		if (!content || styling_disabled) return '';
-		return syntax_styler.stylize(content, lang!); // ! is safe bc of the `styling_disabled` calculation
-	});
+	const html_content = $derived(
+		dangerous_raw_html ??
+			syntax_styler.stylize(content ?? '', language_supported ? lang! : 'plaintext')
+	);
 </script>
 
 <!-- eslint-disable svelte/no-at-html-tags -->
 
 <code {...rest} class:inline class:wrap class:nomargin data-lang={lang}>
-	{#if styling_disabled && dangerous_raw_html == null}
-		{content}
-	{:else if children}
+	{#if children}
 		{@render children(html_content)}
 	{:else}
 		{@html html_content}

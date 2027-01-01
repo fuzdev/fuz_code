@@ -192,12 +192,8 @@ is recommended for most use cases.
 	import CodeHighlight from '@fuzdev/fuz_code/CodeHighlight.svelte';
 </script>
 
-<!-- auto-detect and use CSS Highlight API when available -->
-<CodeHighlight content={code} mode="auto" />
-<!-- force HTML mode -->
-<CodeHighlight content={code} mode="html" />
-<!-- the same as "auto": ranges where supported, HTML otherwise -->
-<CodeHighlight content={code} mode="ranges" />
+<!-- ranges where the API is supported, HTML otherwise -->
+<CodeHighlight content={code} />
 ```
 
 Both components need `theme_highlight.css`, and `CodeHighlight` needs `theme.css` too:

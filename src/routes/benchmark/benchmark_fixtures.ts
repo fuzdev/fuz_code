@@ -39,8 +39,8 @@ export const implementation_names = ['html', 'ranges'] as const;
 export type ImplementationName = (typeof implementation_names)[number];
 
 export const implementations: Array<BenchmarkedImplementation> = [
-	{ name: 'html', component: Code, mode: null },
-	{ name: 'ranges', component: CodeHighlight, mode: 'ranges' }
+	{ name: 'html', component: Code },
+	{ name: 'ranges', component: CodeHighlight }
 ];
 
 // Languages to test

@@ -6,8 +6,10 @@ Where the API is missing, the text is unstyled. Import `theme_highlight.css`.
 Needs fuz_css.
 
 The `<textarea>` has transparent text, over a backdrop `<pre>` that shows the same text
-highlighted and follows its scrolling. The backdrop's box copies fuz_css's textarea styles, so
-padding or a font set on the `<textarea>` alone misaligns the two.
+highlighted and follows its scrolling. Until the component mounts, as in the server render, the
+`<textarea>` shows its own text and the backdrop is hidden. The backdrop's box copies fuz_css's
+textarea styles, so padding or a font set on the `<textarea>` alone misaligns the two, and so do
+the attributes `wrap` and `dir`.
 
 It's a highlighted input and not an editor: line numbers, tab-to-indent, and auto-resize are
 left to the caller. Remaining props go on the `<textarea>`.
@@ -77,9 +79,15 @@ Experimental.
 		backdrop.scrollTop = textarea.scrollTop;
 		backdrop.scrollLeft = textarea.scrollLeft;
 	};
+	// the textarea may have been scrolled before the component mounted
+	$effect(sync_scroll);
 </script>
 
-<div {...wrapper_attrs} class={['code_textarea', wrapper_attrs?.class]} data-lang={lang}>
+<div
+	{...wrapper_attrs}
+	class={['code_textarea', wrapper_attrs?.class, { mounted: backdrop }]}
+	data-lang={lang}
+>
 	<pre class="code_textarea_backdrop" aria-hidden="true" bind:this={backdrop}>{display_text}</pre>
 	<textarea
 		bind:this={textarea}
@@ -108,18 +116,26 @@ Experimental.
 
 	/* The textarea keeps fuz_css's native textarea styling — padding, border (with
 	   its hover/focus) and the page-inherited font size and tab size. Only the
-	   overlay deltas are set: transparent text/background so the backdrop shows
-	   through, a mono font, a caret in the text color, and `line-height: inherit`
-	   to undo the `line-height: normal` fuz_css forces on inputs, so it tracks the
-	   page and matches the backdrop. */
+	   overlay deltas are set: a transparent background, and once the script keeps the
+	   backdrop's text current transparent text, so the backdrop shows through, a mono
+	   font, a caret in the text color, and `line-height: inherit` to undo the
+	   `line-height: normal` fuz_css forces on inputs, so it tracks the page and matches
+	   the backdrop. */
 	.code_textarea textarea {
 		position: relative;
 		z-index: 1;
 		font-family: var(--font_family_mono);
 		line-height: inherit;
 		background-color: transparent;
-		color: transparent;
 		caret-color: var(--text_color);
+	}
+
+	.code_textarea.mounted textarea {
+		color: transparent;
+	}
+
+	.code_textarea:not(.mounted) .code_textarea_backdrop {
+		visibility: hidden;
 	}
 
 	/* fuz_css mixes the placeholder's color from `currentcolor`, transparent here */
@@ -132,7 +148,8 @@ Experimental.
 	   clips it to that box (scroll-synced in JS). It mirrors the textarea's fuz_css
 	   box — the same padding and border width — and its wrapping, which breaks a
 	   word longer than the line, and it drops the flow margin that would otherwise
-	   shrink this absolute box. */
+	   shrink this absolute box. Browsers reset the text properties on a textarea, where
+	   a `pre` would inherit them from the page. */
 	.code_textarea_backdrop {
 		position: absolute;
 		inset: 0;
@@ -142,6 +159,12 @@ Experimental.
 		border: var(--border_width) var(--border_style) transparent;
 		white-space: pre-wrap;
 		overflow-wrap: break-word;
+		text-align: start;
+		text-indent: 0;
+		text-shadow: none;
+		text-transform: none;
+		letter-spacing: normal;
+		word-spacing: normal;
 		overflow: hidden;
 		pointer-events: none;
 		-webkit-user-select: none;

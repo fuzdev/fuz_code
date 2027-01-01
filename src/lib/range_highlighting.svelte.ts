@@ -23,12 +23,6 @@ export interface RangeHighlightingOptions {
 	 */
 	lang: () => string | null;
 	syntax_styler: () => SyntaxStyler;
-	/**
-	 * Whether to highlight at all. Returning `false` clears the ranges.
-	 *
-	 * @default () => true
-	 */
-	enabled?: () => boolean;
 	/** The component's name, for the error logged in DEV. */
 	dev_label: string;
 }
@@ -44,7 +38,6 @@ export interface RangeHighlightingOptions {
 export class RangeHighlighting {
 	readonly #options: RangeHighlightingOptions;
 	readonly #manager: HighlightManager | null;
-	readonly #is_enabled: () => boolean;
 
 	readonly #language_supported: boolean = $derived.by(() => {
 		const lang = this.#options.lang();
@@ -52,8 +45,8 @@ export class RangeHighlighting {
 	});
 
 	/**
-	 * Whether `lang` is `null` or unregistered. It doesn't reflect `enabled` or
-	 * whether the browser has the API.
+	 * Whether `lang` is `null` or unregistered. It doesn't reflect whether the
+	 * browser has the API.
 	 */
 	readonly highlighting_disabled: boolean = $derived.by(
 		() => this.#options.lang() === null || !this.#language_supported
@@ -63,7 +56,7 @@ export class RangeHighlighting {
 	// trigger a full re-lex (`!` is safe because of `highlighting_disabled`); copied, since the
 	// effect reads it after other instances may have lexed
 	readonly #range_lexed = $derived.by(() => {
-		if (!this.#manager || !this.#is_enabled() || this.highlighting_disabled) return null;
+		if (!this.#manager || this.highlighting_disabled) return null;
 		const text = this.#options.text();
 		if (!text) return null;
 		return copy_lexed_syntax(this.#options.syntax_styler().lex(text, this.#options.lang()!));
@@ -71,7 +64,6 @@ export class RangeHighlighting {
 
 	constructor(options: RangeHighlightingOptions) {
 		this.#options = options;
-		this.#is_enabled = options.enabled ?? (() => true);
 		const manager = (this.#manager = supports_css_highlight_api() ? new HighlightManager() : null);
 
 		if (manager) {

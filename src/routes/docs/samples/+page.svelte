@@ -134,7 +134,7 @@
 						{/if}
 						{#if show_highlight}
 							<div style:width={column_width}>
-								<CodeHighlight content={sample.content} lang={sample.lang} mode="ranges" />
+								<CodeHighlight content={sample.content} lang={sample.lang} />
 							</div>
 						{/if}
 					</div>

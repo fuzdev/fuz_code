@@ -3,8 +3,6 @@ import { DEV } from 'esm-env';
 import type { LexedSyntax, TokenTypeInfo } from './lexer.ts';
 import { highlight_priorities } from './highlight_priorities.ts';
 
-export type HighlightMode = 'auto' | 'ranges' | 'html';
-
 /** Whether the CSS Custom Highlight API is available, which it isn't during server rendering. */
 export const supports_css_highlight_api = (): boolean =>
 	!!(globalThis.CSS?.highlights && globalThis.Highlight);

@@ -7,7 +7,6 @@ import type { ImplementationName } from './benchmark_fixtures.ts';
 export type BenchmarkComponentProps = SvelteHTMLElements['code'] & {
 	content: string;
 	lang: string;
-	mode?: 'html' | 'ranges' | 'auto';
 };
 
 export interface BenchmarkConfig {
@@ -20,7 +19,6 @@ export interface BenchmarkConfig {
 export interface BenchmarkedImplementation {
 	name: string;
 	component: Component<BenchmarkComponentProps>;
-	mode: 'html' | 'ranges' | 'auto' | null;
 }
 
 export interface StabilityCheck {

@@ -39,9 +39,6 @@ export const warmup_phase = async (
 ): Promise<void> => {
 	for (let i = 0; i < warmup_count; i++) {
 		const props: BenchmarkComponentProps = { content, lang };
-		if (impl.mode !== null) {
-			props.mode = impl.mode;
-		}
 
 		await harness.run_iteration(impl.component, props);
 
@@ -88,9 +85,6 @@ export const measurement_phase = async (
 		}
 
 		const props: BenchmarkComponentProps = { content, lang };
-		if (impl.mode !== null) {
-			props.mode = impl.mode;
-		}
 
 		console.log(`[Measurement] Running iteration ${i + 1}...`);
 
