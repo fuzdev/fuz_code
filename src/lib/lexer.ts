@@ -65,10 +65,6 @@ export class TokenTypeRegistry {
 		this.#ids.set(key, id);
 		return id;
 	}
-
-	info(id: number): TokenTypeInfo {
-		return this.infos[id]!;
-	}
 }
 
 /**
@@ -170,16 +166,15 @@ export interface SyntaxLang {
 	/** Alternate ids resolving to this language, e.g. `['typescript']`. */
 	aliases?: Array<string>;
 	/**
-	 * Lexes the `lexer`'s current `[pos, end)` window, emitting token events, and
-	 * leaves `lexer.pos` at `lexer.end`. Must not throw, whatever the text: an error
-	 * goes through to the caller of `lex_syntax`.
+	 * Lexes the `lexer`'s `[pos, end)` window, emitting token events. Must not throw,
+	 * whatever the text: an error goes through to the caller of `lex_syntax`.
 	 */
 	lex: (lexer: Lexer) => void;
 	/**
 	 * Lexes from `lexer.pos` as `lex` does, but stops at the first `}` that closes
 	 * no `{` of the region's own, for a host whose region ends at that brace
-	 * (a Svelte `{expression}`). Returns the brace's index, leaving `lexer.pos`
-	 * there, or `-1` after lexing to `lexer.end` without meeting one. The lexer
+	 * (a Svelte `{expression}`). Returns the brace's index, or `-1` after lexing
+	 * to `lexer.end` without meeting one. The lexer
 	 * finds the brace as it tokenizes, so a brace in a string or comment doesn't
 	 * count. Optional: a host falls back to finding the brace itself.
 	 *
@@ -265,26 +260,8 @@ export class Lexer {
 	#embed_depth = 0;
 
 	/**
-	 * The window end that the three fields below hold for. They keep what the ts lexer's
-	 * last failed regex scan learned (`TsScanCache`) from one `lex_to_brace` to the next,
-	 * so that many expressions on a line don't each scan the rest of it.
-	 *
-	 * @internal
-	 */
-	regex_end = -1;
-	/**
-	 * The `TsScanCache` fields below say nothing about a `/` before this index.
-	 *
-	 * @internal
-	 */
-	regex_from = -1;
-	/** @internal */
-	regex_line_end = -1;
-	/** @internal */
-	regex_dead_end = -1;
-
-	/**
-	 * The ts lexer's `TsScanCache` probes, kept from one embedded region to the next:
+	 * The ts lexer's `advance_probe` caches for the next `>` and `)`, without which its
+	 * heuristic scans can't succeed. They are kept from one embedded region to the next:
 	 * many short regions in a text that lacks the char would each search the rest of it.
 	 * They say nothing about what is before `probes_from`.
 	 *
@@ -295,6 +272,32 @@ export class Lexer {
 	next_rparen = -1;
 	/** @internal */
 	probes_from = 0;
+	/**
+	 * Where the ts lexer's last failed regex scan of a line's rest ended.
+	 *
+	 * @internal
+	 */
+	regex_line_end = -1;
+	/**
+	 * A `/` between the last failed regex scan's own and this index starts no regex.
+	 *
+	 * @internal
+	 */
+	regex_dead_end = -1;
+	/**
+	 * The window end that the two fields above hold for. They are kept from one
+	 * `lex_to_brace` to the next, so that many expressions on a line don't each scan the
+	 * rest of it.
+	 *
+	 * @internal
+	 */
+	regex_end = -1;
+	/**
+	 * They say nothing about a `/` before this index.
+	 *
+	 * @internal
+	 */
+	regex_from = -1;
 	/**
 	 * The markup scanner's `advance_probe` caches, for the next `<`, `{`, and `&`, kept
 	 * likewise. They say nothing about what is before `markup_probes_from`.
@@ -493,7 +496,6 @@ export const lex_syntax = (
 			: new Int32Array(text.length < 256 ? 256 : text.length)
 	);
 	lexer.text = text;
-	lexer.pos = 0;
 	lexer.end = text.length;
 	lexer.langs = langs ?? null;
 	lang.lex(lexer);
@@ -1029,13 +1031,14 @@ export const validate_syntax_events = (lexed: LexedSyntax): Array<string> => {
 const CF_SPACE = 1;
 const CF_IDENT_START = 2;
 const CF_IDENT = 4;
+const CF_WORD = 8;
 
 const CHAR_FLAGS: Uint8Array = new Uint8Array(128);
-for (let c = 48; c <= 57; c++) CHAR_FLAGS[c] = CF_IDENT; // 0-9
-for (let c = 65; c <= 90; c++) CHAR_FLAGS[c] = CF_IDENT_START | CF_IDENT; // A-Z
-for (let c = 97; c <= 122; c++) CHAR_FLAGS[c] = CF_IDENT_START | CF_IDENT; // a-z
+for (let c = 48; c <= 57; c++) CHAR_FLAGS[c] = CF_IDENT | CF_WORD; // 0-9
+for (let c = 65; c <= 90; c++) CHAR_FLAGS[c] = CF_IDENT_START | CF_IDENT | CF_WORD; // A-Z
+for (let c = 97; c <= 122; c++) CHAR_FLAGS[c] = CF_IDENT_START | CF_IDENT | CF_WORD; // a-z
 CHAR_FLAGS[36] = CF_IDENT_START | CF_IDENT; // $
-CHAR_FLAGS[95] = CF_IDENT_START | CF_IDENT; // _
+CHAR_FLAGS[95] = CF_IDENT_START | CF_IDENT | CF_WORD; // _
 CHAR_FLAGS[9] = CF_SPACE; // \t
 CHAR_FLAGS[10] = CF_SPACE; // \n
 CHAR_FLAGS[11] = CF_SPACE; // \v
@@ -1068,7 +1071,7 @@ export const is_ascii_alnum = (c: number): boolean =>
 	(c >= 48 && c <= 57) || ((c | 0x20) >= 97 && (c | 0x20) <= 122);
 
 /** A `\w` word char — ASCII letters, digits, and `_`. */
-export const is_ascii_word = (c: number): boolean => is_ascii_alnum(c) || c === 95;
+export const is_ascii_word = (c: number): boolean => c < 128 && (CHAR_FLAGS[c]! & CF_WORD) !== 0;
 
 /** Whether `word` occurs in `text` with no `\w` word char on either side. */
 export const includes_word = (text: string, word: string): boolean => {
@@ -1151,6 +1154,28 @@ export const scan_to_line_end = (text: string, i: number, end: number): number =
 };
 
 /**
+ * Scans a block comment from the slash-star at `i`, returning the exclusive end,
+ * or `end` when unterminated.
+ */
+export const scan_block_comment = (text: string, i: number, end: number): number => {
+	const close = index_within(text, '*/', i + 2, end);
+	return close === -1 ? end : close + 2;
+};
+
+/**
+ * Scans a js-style line or block comment from the `/` at `i`, returning the exclusive
+ * end, or `i` when none starts there.
+ */
+export const scan_js_comment = (text: string, i: number, end: number): number => {
+	const c = i + 1 < end ? text.charCodeAt(i + 1) : 0;
+	return c === 47
+		? scan_to_line_end(text, i, end)
+		: c === 42
+			? scan_block_comment(text, i, end)
+			: i;
+};
+
+/**
  * Skips a js-style quoted span from the quote at `from`, returning the index
  * after the closing quote. An unterminated span ends at `end`, or at a newline
  * before it for `'` and `"`. A newline after a backslash continues the span.
@@ -1215,15 +1240,8 @@ export const scan_balanced_braces = (text: string, i: number, end: number): numb
 		} else if (c === 34 || c === 39 || c === 96) {
 			j = skip_quoted(text, j, end, c);
 		} else if (c === 47) {
-			const c2 = text.charCodeAt(j + 1);
-			if (c2 === 47) {
-				j = scan_to_line_end(text, j, end);
-			} else if (c2 === 42) {
-				const close = index_within(text, '*/', j + 2, end);
-				j = close === -1 ? end : close + 2;
-			} else {
-				j++;
-			}
+			const comment_end = scan_js_comment(text, j, end);
+			j = comment_end === j ? j + 1 : comment_end;
 		} else {
 			j++;
 		}

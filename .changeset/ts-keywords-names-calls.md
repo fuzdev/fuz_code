@@ -10,4 +10,4 @@ fix: TS and JS highlighting tells more names from keywords, and finds more calls
 - `override`, `accessor`, and `using` are keywords, and so are the `module` of `declare module 'a'` and the `async` of `async #a() {}`, `async [a]() {}`, and `async <T>(a: T) => b`
 - `object` is a builtin in types
 - `a?.(b)` and `a!(b)` are calls
-- the `b` of `a ? b : (c) => d` is no function-valued variable
+- the `b` of `a ? b : (c) => d` is no function-valued variable, and the `#b` of `#b = () => c` is one

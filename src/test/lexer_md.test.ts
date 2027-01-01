@@ -376,6 +376,11 @@ describe('lexer_md inline', () => {
 			const spans = picked(`a \`b\n${next}c\` d`, ['inline_code']);
 			assert.deepEqual(spans, [], JSON.stringify(next));
 		}
+		// in a blockquote, each of them after the `>`
+		for (const next of ['', '# h', '> q', '- l', '1. l', '---', '```', '===', '#']) {
+			const spans = picked(`> a \`b\n> ${next}\n> c\` d`, ['inline_code']);
+			assert.deepEqual(spans, [], JSON.stringify(next));
+		}
 		// a heading and a table row are one line
 		assert.deepEqual(picked('# a `b\nc` d', ['inline_code']), []);
 		assert.deepEqual(picked('| a `b |\n| c` d |', ['inline_code']), []);
@@ -435,6 +440,14 @@ describe('lexer_md inline', () => {
 		assert.deepEqual(picked('*a `b*` c', ['italic', 'inline_code']), [['inline_code', '`b*`']]);
 		assert.deepEqual(picked('**a `**` b**', ['bold']), [['bold', '**a `**` b**']]);
 		assert.deepEqual(picked('_a `b_ c', ['italic']), [['italic', '_a `b_']]);
+		// an escaped backtick opens none
+		assert.deepEqual(picked('*a \\`b* `', ['italic']), [['italic', '*a \\`b*']]);
+	});
+
+	test('emphasis has something in it', () => {
+		for (const text of ['a **** b', 'a ____ b', 'a ~~~~ b', 'a ** b', '~a~']) {
+			assert.deepEqual(tokens_of(text), [], text);
+		}
 	});
 
 	test('links', () => {

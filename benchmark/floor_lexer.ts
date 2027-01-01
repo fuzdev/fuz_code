@@ -128,7 +128,6 @@ export const create_floor_lexer = (options: FloorLexerOptions): SyntaxLang => {
 						i++;
 				}
 			}
-			l.pos = end;
 		}
 	};
 };

@@ -39,7 +39,7 @@ describe('token_type', () => {
 	});
 
 	test('precomputes classes and open tag', () => {
-		const info = token_types_global.info(T_ALIASED);
+		const info = token_types_global.infos[T_ALIASED]!;
 		assert.strictEqual(info.classes, 'token_test_aliased token_test_alias_1 token_test_alias_2');
 		assert.strictEqual(info.open_tag, `<span class="${info.classes}">`);
 	});
@@ -60,7 +60,6 @@ describe('TokenTypeRegistry', () => {
 			id: 'test_isolated',
 			lex: (l) => {
 				l.leaf(t_word, 0, 4);
-				l.pos = l.end;
 			}
 		};
 		const lexed = lex_syntax('abcd', lang, undefined, types);
@@ -141,7 +140,6 @@ describe('lex_syntax', () => {
 				l.leaf(start % 2 ? T_A : T_B, start, i);
 				i++;
 			}
-			l.pos = l.end;
 		}
 	};
 
@@ -164,7 +162,6 @@ describe('lex_syntax', () => {
 				l.leaf(T_A, 0, 2);
 				inner = lex_syntax('xx yy', lang_words);
 				l.leaf(T_B, 3, 5);
-				l.pos = l.end;
 			}
 		};
 		const outer = lex_syntax('aa bb', lang_outer);
@@ -328,7 +325,7 @@ describe('render_syntax_html', () => {
 			'<span class="token_test_a"> </span><span class="token_test_b">\u00e9</span>';
 		assert.strictEqual(render_syntax_html(lexed), expected);
 		assert.strictEqual(render_syntax_html(lexed), expected);
-		const spans = token_types_global.info(T_B).char_spans;
+		const spans = token_types_global.infos[T_B]!.char_spans;
 		assert(spans !== null);
 		assert.strictEqual(spans[60], '<span class="token_test_b">&lt;</span>');
 		assert.strictEqual(spans[65], '');
@@ -369,7 +366,10 @@ describe('render_syntax_html', () => {
 		lexer.leaf(id, 0, 1);
 		const lexed = { text: ';', events: lexer.events, events_len: lexer.events_len, types };
 		assert.strictEqual(render_syntax_html(lexed), '<span class="token_test_other">;</span>');
-		assert.strictEqual(types.info(id).char_spans?.[59], '<span class="token_test_other">;</span>');
+		assert.strictEqual(
+			types.infos[id]!.char_spans?.[59],
+			'<span class="token_test_other">;</span>'
+		);
 	});
 });
 
@@ -408,7 +408,6 @@ describe('embed', () => {
 			id: 'test_inner',
 			lex: (l) => {
 				l.leaf(T_B, l.pos, l.end);
-				l.pos = l.end;
 			}
 		};
 		const outer: SyntaxLang = {
@@ -417,7 +416,6 @@ describe('embed', () => {
 				l.open(T_CONTAINER, 0);
 				l.embed('test_inner', 1, 3);
 				l.close(4);
-				l.pos = l.end;
 			}
 		};
 		const langs = new Map([
@@ -437,14 +435,11 @@ describe('embed_to_brace', () => {
 	// lexes one leaf up to the first `}`
 	const inner: SyntaxLang = {
 		id: 'test_inner',
-		lex: (l) => {
-			l.pos = l.end;
-		},
+		lex: () => {},
 		lex_to_brace: (l) => {
 			const close = l.text.indexOf('}', l.pos);
 			const found = close !== -1 && close < l.end;
 			l.leaf(T_B, l.pos, found ? close : l.end);
-			l.pos = found ? close : l.end;
 			return found ? close : -1;
 		}
 	};
@@ -456,7 +451,6 @@ describe('embed_to_brace', () => {
 				results.push(l.embed_to_brace(lang_id, 1, l.end));
 				// the host's window is restored
 				results.push(l.pos, l.end);
-				l.pos = l.end;
 			}
 		};
 		const lexed = lex_syntax(text, outer, new Map(langs.map((lang) => [lang.id, lang])));

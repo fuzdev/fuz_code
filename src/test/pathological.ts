@@ -196,6 +196,17 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		generate: (size) => repeat_to_size('<a b={c} {d} />', size)
 	},
 	{
+		// the quote in each comment opens a string to the look for a half-typed expression
+		name: 'svelte_attr_half_typed_dense',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('<a b="{/*"*/}" />', size)
+	},
+	{
+		name: 'svelte_attr_half_typed_lines',
+		lang: 'svelte',
+		generate: (size) => repeat_to_size('<a b="{c" />\n', size)
+	},
+	{
 		// tag-dense svelte with no `{` anywhere — the expression-brace probe
 		// never hits, so it must be cached rather than re-run per tag
 		name: 'svelte_tag_only_dense',

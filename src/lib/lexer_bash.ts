@@ -282,11 +282,6 @@ const scan_dollar_var = (l: Lexer, i: number, to: number): number => {
 	return i + 1; // bare `$`
 };
 
-// a window frame's suspended mid-construct scan
-const S_NONE = 0;
-const S_DQUOTE = 1; // mid-`"…"` body, suspended at a substitution
-const S_HEREDOC = 2; // mid-heredoc body, suspended at a substitution
-
 // how a completed frame finalizes into the frame beneath it
 const R_ROOT = 0; // top-level window — nothing beneath it
 const R_CMDSUB = 1; // `$(…)` interior → emit `)`, close the container, advance
@@ -299,37 +294,27 @@ const P_CLOSED = 1; // a keyword, right after a compound command: the `then` of 
 const P_ARG = 2; // an argument, or the rest of a word
 const P_VALUE = 3; // the value of a leading assignment, up to a blank: the `b` of `a=b c`
 const P_PATTERN = 4; // a `case` pattern, or the `esac` after the last one
+const P_NAME = 5; // the name after `function`
 
 /**
  * One suspended window scan on the explicit stack. A substitution pushes a frame
  * for its interior. String and heredoc bodies don't take one: they scan inline,
- * and when a substitution interrupts one, the frame records it as a submode
- * (`sub`), which the resume finishes before the main scan. `ret`/`ret_a` describe
+ * and when a substitution interrupts one, the frame records it (`in_string` or
+ * `heredoc`), and the resume finishes it before the main scan. `ret` and `close` say
  * how the frame finalizes into the one beneath it when it completes.
  */
 interface BashFrame {
-	/** Scan cursor. */
+	/**
+	 * Where the scan resumes: the window's start, or the end of the substitution that
+	 * suspended it. A running scan has its own cursor.
+	 */
 	i: number;
 	/** Exclusive window end. */
 	to: number;
-	/** Mid-construct submode — an interrupted body scan resumed before the main scan. */
-	sub: number;
-	/** `S_HEREDOC`: the delimiter word without its quoting, for resumed close-line discovery. */
-	hd_delim: string;
-	/** `S_HEREDOC`: quoted heredoc (a plain, unexpanded body). */
-	hd_quoted: boolean;
-	/** `S_HEREDOC`: an inline (contiguous, sole) heredoc vs a drained one — selects the resume position. */
-	hd_inline: boolean;
-	/** `S_HEREDOC`: `<<-` redirect — the close delimiter may be tab-indented. */
-	hd_dash: boolean;
-	/** `S_HEREDOC`: discovered closing delimiter start, or -1 when unterminated. */
-	hd_delim_start: number;
-	/** `S_HEREDOC`: discovered closing delimiter end. */
-	hd_delim_end: number;
-	/** `S_HEREDOC`: where the main scan resumes after the body. */
-	hd_resume: number;
-	/** A `function` keyword awaits its name. */
-	prev_function_kw: boolean;
+	/** Whether a substitution interrupted a `"…"` body. */
+	in_string: boolean;
+	/** The heredoc whose body a substitution interrupted. */
+	heredoc: Heredoc | null;
 	/** What the next word is, one of the `P_*` values. */
 	place: number;
 	/** The `F_FOR` or `F_CASE` of a `for`, `select`, or `case` that awaits its `in` or `do`, or 0. */
@@ -349,22 +334,13 @@ interface BashFrame {
 	 */
 	joined: number;
 	/** Heredocs redirected on the current line, bodies pending. Pooled with the frame. */
-	pending: Array<PendingHeredoc>;
-	/** Drain progress into `pending`. */
+	pending: Array<Heredoc>;
+	/** The next of `pending` to lex. Past 0, its bodies are being lexed. */
 	pending_idx: number;
-	/** Whether a drain of `pending` is in progress at a line boundary. */
-	draining: boolean;
 	/**
-	 * Self-discovery terminator for the window: the char code that ends it
-	 * (`)` for `$(…)`/`$((…))` interiors), or 0 when the window's end was known
-	 * at push time.
-	 */
-	term: number;
-	/**
-	 * Open-delimiter depth for `term` windows. Nested substitutions push their
-	 * own frames, so this counts only the frame's own unclosed `(`s and the
-	 * enclosing ones: it starts at 1 for `$(…)` and 2 for `$((…))`. The `term` char
-	 * that would bring it to 0 terminates the window (recorded in `ret_a`).
+	 * Paren depth in a `$(…)` or `$((…))`, which finds its own end: the `)` that brings it
+	 * to 0 (recorded in `close`). It starts at 1 or 2, for the opener's own, and nested
+	 * substitutions count in their own frames. It's 0 in a window whose end was known.
 	 */
 	depth: number;
 	/**
@@ -380,9 +356,10 @@ interface BashFrame {
 	 * a `[[ … ]]`. A negated subshell with no space, `!(a)`, and a product, `2*(a)`, count as one.
 	 */
 	glob: number;
+	/** What the window is, one of the `R_*` values. */
 	ret: number;
-	/** The discovered closing-delimiter position (-1 while undiscovered/unterminated). */
-	ret_a: number;
+	/** The position of the closing delimiter, or -1 when it isn't found yet or there is none. */
+	close: number;
 }
 
 interface BashMachine {
@@ -395,15 +372,8 @@ interface BashMachine {
 const create_bash_frame = (): BashFrame => ({
 	i: 0,
 	to: 0,
-	sub: S_NONE,
-	hd_delim: '',
-	hd_quoted: false,
-	hd_inline: false,
-	hd_dash: false,
-	hd_delim_start: -1,
-	hd_delim_end: 0,
-	hd_resume: 0,
-	prev_function_kw: false,
+	in_string: false,
+	heredoc: null,
 	place: P_COMMAND,
 	clause: 0,
 	clause_start: 0,
@@ -412,14 +382,12 @@ const create_bash_frame = (): BashFrame => ({
 	joined: -1,
 	pending: [],
 	pending_idx: 0,
-	draining: false,
-	term: 0,
 	depth: 0,
 	arith: 0,
 	cond: false,
 	glob: 0,
 	ret: R_ROOT,
-	ret_a: 0
+	close: -1
 });
 
 /**
@@ -431,8 +399,7 @@ const mac_push_window = (
 	from: number,
 	to: number,
 	ret: number,
-	ret_a: number,
-	term: number,
+	close: number,
 	depth: number
 ): void => {
 	const { stack, sp } = mac;
@@ -443,8 +410,8 @@ const mac_push_window = (
 	}
 	f.i = from;
 	f.to = to;
-	f.sub = S_NONE;
-	f.prev_function_kw = false;
+	f.in_string = false;
+	f.heredoc = null;
 	f.place = ret === R_ARITH ? P_ARG : P_COMMAND;
 	f.clause = 0;
 	f.clause_start = 0;
@@ -452,14 +419,12 @@ const mac_push_window = (
 	f.array = false;
 	f.joined = -1;
 	f.pending_idx = 0;
-	f.draining = false;
-	f.term = term;
 	f.depth = depth;
 	f.arith = ret === R_ARITH ? 2 : 0;
 	f.cond = false;
 	f.glob = 0;
 	f.ret = ret;
-	f.ret_a = ret_a;
+	f.close = close;
 	mac.sp = sp + 1;
 };
 
@@ -479,13 +444,13 @@ const mac_push_dollar_paren = (mac: BashMachine, i: number, to: number): void =>
 		// (depth 2), so the first closer of a well-formed `))` is emitted by
 		// the interior and the second by the finalize (coalesced into one leaf)
 		l.leaf(T_PUNCTUATION, i, i + 3); // `$((`
-		mac_push_window(mac, i + 3, to, R_ARITH, -1, 41, 2);
+		mac_push_window(mac, i + 3, to, R_ARITH, -1, 2);
 		return;
 	}
 	// command substitution — a container with an ordinary-bash interior
 	l.open(T_COMMAND_SUBSTITUTION, i);
 	l.leaf(T_PUNCTUATION, i, i + 2); // `$(`
-	mac_push_window(mac, i + 2, to, R_CMDSUB, -1, 41, 1);
+	mac_push_window(mac, i + 2, to, R_CMDSUB, -1, 1);
 };
 
 /**
@@ -510,7 +475,13 @@ const mac_push_backtick = (mac: BashMachine, i: number, to: number): void => {
 	const closed = j < to && text.charCodeAt(j) === 96;
 	l.open(T_COMMAND_SUBSTITUTION, i);
 	l.leaf(T_PUNCTUATION, i, i + 1); // opening backtick
-	mac_push_window(mac, i + 1, closed ? j : to, R_BACKTICK, closed ? j : -1, 0, 0);
+	mac_push_window(mac, i + 1, closed ? j : to, R_BACKTICK, closed ? j : -1, 0);
+};
+
+/** Starts the substitution at `i`, a `$(` or a backtick. */
+const mac_push_substitution = (mac: BashMachine, i: number, to: number): void => {
+	if (mac.l.text.charCodeAt(i) === 96) mac_push_backtick(mac, i, to);
+	else mac_push_dollar_paren(mac, i, to);
 };
 
 /**
@@ -541,31 +512,31 @@ const scan_dquote_body = (l: Lexer, j: number, to: number): number => {
 	return i > to ? to : i;
 };
 
-interface PendingHeredoc {
+interface Heredoc {
+	/** The delimiter word without its quoting. */
 	delim: string;
+	/** Whether any of that word was quoted, so that the body has no expansions. */
 	quoted: boolean;
+	/** `<<-`: the closing delimiter may be indented by tabs. */
 	dash: boolean;
+	/** Whether the body is in one container with the redirect, which ends its line. */
+	inline: boolean;
 }
 
 /**
- * Scans the body of the heredoc in `frame`'s `hd_*` fields from `j` toward
- * `frame.to`, emitting `$`-variable leaves (unquoted bodies only) and looking for
- * the closing-delimiter line in the same forward pass. A prescan for it would
- * make nested heredocs quadratic. `j` may be mid-line, on a resume past a
- * substitution. In an unquoted body a line ending in an unescaped backslash joins the
+ * Scans the body of `hd` from `j` toward `to`, emitting `$`-variable leaves (unquoted
+ * bodies only) and looking for the closing-delimiter line in the same forward pass. A
+ * prescan for it would make nested heredocs quadratic. `j` may be mid-line, on a resume
+ * past a substitution. In an unquoted body a line ending in an unescaped backslash joins the
  * next, so `EOF` after `foo\` doesn't close the body, while `EOF` after a lone `\` does.
  *
- * - On the close line, records `frame.hd_delim_start`/`hd_delim_end`/`hd_resume`
- *   and returns the body end (the close line's start).
- * - On a `$(` substitution, returns the bitwise complement of its position.
- * - When unterminated, records `hd_delim_start = -1`, `hd_resume = frame.to`, and
- *   returns `frame.to`.
+ * It closes the heredoc's container, at the closing delimiter or at `to` without one, and
+ * returns where the window goes on. At a `$(` it returns the bitwise complement of its
+ * position, with the container still open.
  */
-const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
+const scan_heredoc_body = (l: Lexer, hd: Heredoc, j: number, to: number): number => {
 	const { text } = l;
-	const to = frame.to;
-	const delim = frame.hd_delim;
-	const quoted = frame.hd_quoted;
+	const { delim, quoted } = hd;
 	let i = j;
 	while (i < to) {
 		// a closing line is checked for only at a real line start, so a mid-line
@@ -577,7 +548,7 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 			let k = i;
 			while (k < to) {
 				const c = text.charCodeAt(k);
-				if (c === 9 && frame.hd_dash) {
+				if (c === 9 && hd.dash) {
 					k++;
 				} else if (c === 92 && !quoted) {
 					// a line of a lone `\` joins to the delimiter's and adds nothing to it
@@ -593,10 +564,10 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 				const le = line_end_of(text, e, to);
 				// the line's content excludes a trailing `\r` (CRLF)
 				if (e === (le > e && text.charCodeAt(le - 1) === 13 ? le - 1 : le)) {
-					frame.hd_delim_start = k;
-					frame.hd_delim_end = e;
-					frame.hd_resume = frame.hd_inline ? e : le >= to ? to : le + 1;
-					return i;
+					l.leaf(T_HEREDOC_DELIMITER, k, e);
+					l.close(e);
+					// the rest of an inline one's line, its newline, lexes as usual
+					return hd.inline ? e : le >= to ? to : le + 1;
 				}
 			}
 		}
@@ -619,49 +590,45 @@ const scan_heredoc_body = (l: Lexer, frame: BashFrame, j: number): number => {
 			}
 		}
 	}
-	frame.hd_delim_start = -1;
-	frame.hd_resume = to;
+	l.close(to);
 	return to;
 };
 
 /**
- * Drains queued heredoc bodies from `frame.i` (just past a newline), consuming
- * each in order. A body interrupted by a substitution suspends the window
- * mid-body (`S_HEREDOC`) — this returns `false`, and the submode resume
- * finishes the body and re-enters here for the rest of the queue. Returns
- * `true` once the queue is empty.
+ * Lexes the body of `hd` from `from`, setting `frame.i` to where the scan goes on, or returns
+ * `false` after suspending the window at a substitution in it.
+ */
+const lex_heredoc_body = (
+	mac: BashMachine,
+	frame: BashFrame,
+	hd: Heredoc,
+	from: number
+): boolean => {
+	const at = scan_heredoc_body(mac.l, hd, from, frame.to);
+	if (at < 0) {
+		frame.heredoc = hd;
+		mac_push_dollar_paren(mac, ~at, frame.to);
+		return false;
+	}
+	frame.heredoc = null;
+	frame.i = at;
+	return true;
+};
+
+/**
+ * Lexes the bodies of the queued heredocs from `frame.i`, just past a newline. Returns
+ * `false` when a substitution in one suspended the window, and the resume finishes that
+ * body and calls this again for the rest.
  */
 const drain_pending = (mac: BashMachine, frame: BashFrame): boolean => {
-	const l = mac.l;
-	const to = frame.to;
 	const { pending } = frame;
-	while (frame.pending_idx < pending.length) {
-		if (frame.i >= to) break;
-		const hd = pending[frame.pending_idx]!;
-		frame.pending_idx++;
-		const body_start = frame.i;
-		l.open(T_HEREDOC, body_start);
-		frame.hd_delim = hd.delim;
-		frame.hd_quoted = hd.quoted;
-		frame.hd_inline = false;
-		frame.hd_dash = hd.dash;
-		const r = scan_heredoc_body(l, frame, body_start);
-		if (r < 0) {
-			frame.sub = S_HEREDOC;
-			mac_push_dollar_paren(mac, ~r, to);
-			return false;
-		}
-		if (frame.hd_delim_start === -1) {
-			l.close(to);
-		} else {
-			l.leaf(T_HEREDOC_DELIMITER, frame.hd_delim_start, frame.hd_delim_end);
-			l.close(frame.hd_delim_end);
-		}
-		frame.i = frame.hd_resume;
+	while (frame.pending_idx < pending.length && frame.i < frame.to) {
+		const hd = pending[frame.pending_idx++]!;
+		mac.l.open(T_HEREDOC, frame.i);
+		if (!lex_heredoc_body(mac, frame, hd, frame.i)) return false;
 	}
 	pending.length = 0;
 	frame.pending_idx = 0;
-	frame.draining = false;
 	return true;
 };
 
@@ -709,43 +676,25 @@ const bash_operator_len = (text: string, i: number, to: number, c: number): numb
 };
 
 /**
- * Resumes a window frame's interrupted string/heredoc body scan (`frame.sub`).
- * Returns `false` when the body hit another substitution and the frame
- * suspended again; on completion clears the submode and returns `true`, with
- * `frame.i` at the main scan's resume position.
+ * Finishes the string or heredoc bodies that a substitution interrupted, leaving `frame.i`
+ * where the main scan goes on. Returns `false` when another one suspended the frame again.
  */
-const run_bash_sub = (mac: BashMachine, frame: BashFrame): boolean => {
-	const l = mac.l;
-	if (frame.sub === S_HEREDOC) {
-		const r = scan_heredoc_body(l, frame, frame.i);
-		if (r < 0) {
-			frame.i = ~r;
-			mac_push_dollar_paren(mac, ~r, frame.to);
-			return false;
-		}
-		if (frame.hd_delim_start === -1) {
-			l.close(frame.to);
-		} else {
-			l.leaf(T_HEREDOC_DELIMITER, frame.hd_delim_start, frame.hd_delim_end);
-			l.close(frame.hd_delim_end);
-		}
-		frame.i = frame.hd_resume;
-	} else {
-		// S_DQUOTE
+const resume_bash_body = (mac: BashMachine, frame: BashFrame): boolean => {
+	if (frame.in_string) {
+		const { l } = mac;
 		const r = scan_dquote_body(l, frame.i, frame.to);
 		if (r < 0) {
-			const j = ~r;
-			frame.i = j;
-			if (l.text.charCodeAt(j) === 96) mac_push_backtick(mac, j, frame.to);
-			else mac_push_dollar_paren(mac, j, frame.to);
+			mac_push_substitution(mac, ~r, frame.to);
 			return false;
 		}
 		l.close(r);
 		frame.i = r;
 		frame.joined = r;
+		frame.in_string = false;
+	} else if (frame.heredoc !== null && !lex_heredoc_body(mac, frame, frame.heredoc, frame.i)) {
+		return false;
 	}
-	frame.sub = S_NONE;
-	return true;
+	return frame.pending_idx === 0 || drain_pending(mac, frame);
 };
 
 /** Whether the keyword at `i`, whose value in `WORD_INDEX` is `word`, is one in its `place`. */
@@ -771,26 +720,17 @@ const is_bash_keyword = (
 
 /**
  * Runs (or resumes) a window frame — the core per-token scan. Returns `true` when
- * the window completes, at its end or at its `term` delimiter, or `false` after
+ * the window completes, at its end or at the `)` that closes it, or `false` after
  * pushing a substitution-interior frame, which the driver runs before resuming
  * this frame.
  */
 const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 	const l = mac.l;
 	const { text } = l;
-	const to = frame.to;
-	const term = frame.term;
+	const { to } = frame;
+	if (!resume_bash_body(mac, frame)) return false;
 
-	// resume an interrupted string/heredoc body scan before the main scan
-	if (frame.sub !== S_NONE && !run_bash_sub(mac, frame)) return false;
-
-	// resume mid-drain: finish the pending heredoc bodies before scanning
-	if (frame.draining && !drain_pending(mac, frame)) return false;
-
-	let i = frame.i;
-	let prev_function_kw = frame.prev_function_kw;
-	let { place } = frame;
-	let joined = frame.joined;
+	let { i, place, joined } = frame;
 
 	while (i < to) {
 		const c = text.charCodeAt(i);
@@ -798,12 +738,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		if (c === 10) {
 			i++;
 			// a `[[ … ]]` left open isn't trusted past its line
-			if (place !== P_PATTERN && frame.arith === 0 && !frame.array) place = P_COMMAND;
+			if (place < P_PATTERN && frame.arith === 0 && !frame.array) place = P_COMMAND;
 			if (frame.pending.length > 0) {
 				frame.i = i;
-				frame.prev_function_kw = prev_function_kw;
 				frame.place = place;
-				frame.draining = true;
 				if (!drain_pending(mac, frame)) return false;
 				i = frame.i;
 			}
@@ -815,8 +753,8 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			continue;
 		}
 
-		const fn = prev_function_kw;
-		prev_function_kw = false;
+		const is_name = place === P_NAME;
+		if (is_name) place = P_ARG;
 
 		// a backslash outside quotes makes the next char literal (`\``, `\'`, `\"`,
 		// `\$`, `\#`), and before a newline continues the line
@@ -825,7 +763,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			if (next !== i + 1) {
 				if (i === joined || (text.charCodeAt(i - 1) !== 96 && !is_word_start(text, i)))
 					joined = next;
-				else prev_function_kw = fn; // the name can be on the next line
+				else if (is_name) place = P_NAME; // the name can be on the next line
 				i = next;
 				continue;
 			}
@@ -859,18 +797,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					? is_space(text.charCodeAt(i - 1))
 					: is_word_start(text, i))
 			) {
-				let le = i;
-				if (to === l.end) {
-					le = scan_to_line_end(text, i, to);
-				} else {
-					// a backtick window can end before its line does, and a search past its end from
-					// each comment is quadratic
-					while (le < to) {
-						const e = text.charCodeAt(le);
-						if (e === 10 || (e === 13 && text.charCodeAt(le + 1) === 10)) break;
-						le++;
-					}
-				}
+				const le = scan_to_line_end(text, i, to);
 				l.leaf(T_COMMENT, i, le);
 				i = le;
 				continue;
@@ -884,8 +811,6 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			const c1 = text.charCodeAt(i + 1);
 			if (place <= P_CLOSED && c1 !== 32) place = P_ARG; // `$ ` is a prompt
 			if (c1 === 40) {
-				frame.i = i;
-				frame.prev_function_kw = prev_function_kw;
 				frame.place = place;
 				mac_push_dollar_paren(mac, i, to);
 				return false;
@@ -914,14 +839,10 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				joined = i;
 				continue;
 			}
-			// suspend mid-string: the submode resume finishes the body
-			const j = ~r;
-			frame.i = j;
-			frame.sub = S_DQUOTE;
-			frame.prev_function_kw = prev_function_kw;
+			// suspend mid-string: the resume finishes the body
+			frame.in_string = true;
 			frame.place = place;
-			if (text.charCodeAt(j) === 96) mac_push_backtick(mac, j, to);
-			else mac_push_dollar_paren(mac, j, to);
+			mac_push_substitution(mac, ~r, to);
 			return false;
 		}
 		if (c === 39) {
@@ -937,8 +858,6 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		// legacy backtick command substitution
 		if (c === 96) {
 			if (place <= P_CLOSED) place = P_ARG;
-			frame.i = i;
-			frame.prev_function_kw = prev_function_kw;
 			frame.place = place;
 			mac_push_backtick(mac, i, to);
 			return false;
@@ -976,7 +895,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				i = wend;
 				continue;
 			}
-			if (fn) {
+			if (is_name) {
 				// the name is the whole word: `my-func`
 				while (wend < to && !is_function_name_end(text.charCodeAt(wend))) wend++;
 				l.leaf(T_FUNCTION, i, wend);
@@ -1016,7 +935,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 					place = frame.clause === F_CASE ? P_PATTERN : P_ARG;
 					frame.clause = 0;
 				} else if ((word & F_FUNCTION) !== 0) {
-					prev_function_kw = true;
+					place = P_NAME;
 				}
 			}
 			i = wend;
@@ -1035,9 +954,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 				// a shift in arithmetic, else a heredoc when a delimiter follows
 				const consumed = frame.arith >= 2 ? -1 : lex_bash_heredoc_start(mac, frame, i, to);
 				if (consumed === -2) {
-					// suspended mid-body at a substitution — the submode resume
-					// finishes the heredoc
-					frame.prev_function_kw = prev_function_kw;
+					// suspended mid-body at a substitution — the resume finishes the heredoc
 					frame.place = place;
 					return false;
 				}
@@ -1059,7 +976,7 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			c === 38 &&
 			is_digit(text.charCodeAt(i + 1)) &&
 			!is_ascii_word(text.charCodeAt(i + 2)) &&
-			(i === 0 || !is_ascii_word(text.charCodeAt(i - 1)))
+			!is_ascii_word(text.charCodeAt(i - 1))
 		) {
 			l.leaf(T_FILE_DESCRIPTOR, i, i + 2);
 			i += 2;
@@ -1116,47 +1033,44 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 			continue;
 		}
 
-		// punctuation
-		if (c === 123 || c === 125 || c === 91 || c === 93 || c === 40 || c === 41 || c === 44) {
-			// a `)` that brings `depth` to 0 ends the window, and the driver's finalize emits it
-			if (c === term && --frame.depth === 0) {
-				frame.ret_a = i;
+		if (c === 40) {
+			if (frame.depth > 0) frame.depth++;
+			if (frame.arith > 0 || text.charCodeAt(i + 1) === 40) frame.arith++;
+			const before = text.charCodeAt(i - 1);
+			if (frame.glob > 0 || (!frame.cond && i !== joined && is_extglob_op(before))) frame.glob++;
+			if (before === 61 && i !== joined && separates_commands(frame)) {
+				frame.array = true;
+			} else if (frame.arith > 0) {
+				if (place <= P_CLOSED) place = P_ARG;
+			} else if (place !== P_PATTERN && separates_commands(frame)) {
+				place = P_COMMAND;
+				if (frame.proc > 0 || is_redirect_end(before)) frame.proc++;
+			}
+			l.leaf(T_PUNCTUATION, i, i + 1);
+			i++;
+			continue;
+		}
+		if (c === 41) {
+			if (frame.depth > 0 && --frame.depth === 0) {
+				frame.close = i; // the window's end, which the driver's finalize emits
 				return true;
 			}
-			if (c === 40) {
-				if (term !== 0) frame.depth++;
-				if (frame.arith > 0 || text.charCodeAt(i + 1) === 40) frame.arith++;
-			} else if (c === 41 && frame.arith > 0 && --frame.arith === 1) {
-				frame.arith = 0;
+			if (frame.arith > 0 && --frame.arith === 1) frame.arith = 0;
+			if (frame.glob > 0) {
+				if (--frame.glob === 0) joined = i + 1; // the word goes on after the pattern
+			} else if (frame.array) {
+				frame.array = false;
+			} else if (separates_commands(frame)) {
+				if (place === P_PATTERN) place = P_COMMAND;
+				else if (frame.proc > 0 && --frame.proc === 0) place = P_ARG;
+				else place = P_CLOSED;
 			}
-			if (c === 40) {
-				if (
-					frame.glob > 0 ||
-					(!frame.cond && i !== joined && is_extglob_op(text.charCodeAt(i - 1)))
-				) {
-					frame.glob++;
-				}
-			} else if (c === 41 && frame.glob > 0 && --frame.glob === 0) {
-				joined = i + 1; // the word goes on after the pattern
-			}
-			if (c === 40) {
-				if (text.charCodeAt(i - 1) === 61 && i !== joined && separates_commands(frame)) {
-					frame.array = true;
-				} else if (frame.arith > 0) {
-					if (place <= P_CLOSED) place = P_ARG;
-				} else if (place !== P_PATTERN && separates_commands(frame)) {
-					place = P_COMMAND;
-					if (frame.proc > 0 || is_redirect_end(text.charCodeAt(i - 1))) frame.proc++;
-				}
-			} else if (c === 41) {
-				if (frame.array) {
-					if (frame.glob === 0 && i + 1 !== joined) frame.array = false;
-				} else if (separates_commands(frame) && i + 1 !== joined) {
-					if (place === P_PATTERN) place = P_COMMAND;
-					else if (frame.proc > 0 && --frame.proc === 0) place = P_ARG;
-					else place = P_CLOSED;
-				}
-			} else if (place <= P_CLOSED) {
+			l.leaf(T_PUNCTUATION, i, i + 1);
+			i++;
+			continue;
+		}
+		if (c === 123 || c === 125 || c === 91 || c === 93 || c === 44) {
+			if (place <= P_CLOSED) {
 				// a `{` before a blank opens a group, and a `}` closes one
 				if (c === 125) place = P_CLOSED;
 				else if (c === 123 && is_space(text.charCodeAt(i + 1))) {
@@ -1186,10 +1100,6 @@ const run_bash_window = (mac: BashMachine, frame: BashFrame): boolean => {
 		i++; // anything else is plain text
 		if (place <= P_CLOSED) place = P_ARG;
 	}
-
-	frame.i = i;
-	frame.prev_function_kw = prev_function_kw;
-	frame.place = place;
 	return true;
 };
 
@@ -1322,43 +1232,23 @@ const lex_bash_heredoc_start = (
 
 	const after = skip_blank(text, delim_token_end, to);
 	const body_start = skip_line_break(text, after);
-	const contiguous = after >= to || (body_start !== after && body_start <= to);
+	const contiguous = after >= to || body_start !== after;
 	const quoted = delim.length !== delim_token_end - k; // any quoting stops expansion
 
 	// non-contiguous, or another heredoc already queued: defer the body so the
 	// queued order (first redirect → first body) is preserved
-	if (!contiguous || frame.pending.length > 0) {
+	const inline = contiguous && frame.pending.length === 0;
+	const hd: Heredoc = { delim, quoted, dash, inline };
+	if (!inline || after >= to) {
 		l.leaf(T_HEREDOC_DELIMITER, i, delim_token_end);
-		frame.pending.push({ delim, quoted, dash });
+		if (!inline) frame.pending.push(hd);
 		return delim_token_end;
 	}
 
 	// contiguous single heredoc — one container from opener to closing delimiter
-	if (after >= to) {
-		l.leaf(T_HEREDOC_DELIMITER, i, delim_token_end);
-		return delim_token_end;
-	}
-	// the window resumes at the closing delimiter's end; the rest of its line
-	// (the newline) scans normally
 	l.open(T_HEREDOC, i);
 	l.leaf(T_HEREDOC_DELIMITER, i, delim_token_end);
-	frame.hd_delim = delim;
-	frame.hd_quoted = quoted;
-	frame.hd_inline = true;
-	frame.hd_dash = dash;
-	const r = scan_heredoc_body(l, frame, body_start);
-	if (r < 0) {
-		frame.sub = S_HEREDOC;
-		mac_push_dollar_paren(mac, ~r, to);
-		return -2;
-	}
-	if (frame.hd_delim_start === -1) {
-		l.close(to);
-	} else {
-		l.leaf(T_HEREDOC_DELIMITER, frame.hd_delim_start, frame.hd_delim_end);
-		l.close(frame.hd_delim_end);
-	}
-	return frame.hd_resume;
+	return lex_heredoc_body(mac, frame, hd, body_start) ? frame.i : -2;
 };
 
 /**
@@ -1378,12 +1268,11 @@ const run_bash = (mac: BashMachine): void => {
 		// let go of the text for when the frame is pooled: a heredoc delimiter is a slice of it,
 		// which a long one keeps alive. Here and not over the pool after a call, since every
 		// later call would walk the frames that a deep input left there.
-		frame.hd_delim = '';
 		if (frame.pending.length > 0) frame.pending.length = 0; // queued at the end of the text
 		const ret = frame.ret;
 		if (ret === R_ROOT) continue;
 		const parent = mac.stack[mac.sp - 1]!;
-		const close = frame.ret_a;
+		const { close } = frame;
 		if (ret === R_ARITH) {
 			if (close === -1) {
 				parent.i = frame.to; // unterminated
@@ -1412,9 +1301,8 @@ const lex_bash = (l: Lexer): void => {
 	const mac = bash_machines.pop() ?? { l, stack: [], sp: 0 };
 	mac.l = l;
 	mac.sp = 0;
-	mac_push_window(mac, l.pos, l.end, R_ROOT, 0, 0, 0);
+	mac_push_window(mac, l.pos, l.end, R_ROOT, -1, 0);
 	run_bash(mac);
-	l.pos = l.end;
 	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
 	if (mac.stack.length > FRAMES_RETAIN_MAX) mac.stack.length = FRAMES_RETAIN_MAX;

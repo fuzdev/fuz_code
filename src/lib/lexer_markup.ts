@@ -8,7 +8,8 @@ import {
 	includes_word,
 	is_space,
 	matches_ci,
-	scan_to_line_end,
+	scan_js_comment,
+	skip_quoted,
 	skip_space,
 	token_type,
 	type Lexer,
@@ -66,8 +67,9 @@ const T_PUNCTUATION = token_type('punctuation');
  */
 export interface MarkupLexMode {
 	/**
-	 * HTML's own syntax: a tag name starts with an ASCII letter, and a comment also ends
-	 * at `--!>` and at the `>` of `<!-->` and `<!--->`.
+	 * HTML's own syntax: a tag name starts with an ASCII letter, a comment also ends
+	 * at `--!>` and at the `>` of `<!-->` and `<!--->`, `textarea` and `title` hold RCDATA,
+	 * and `style=` and `on*=` attributes embed css and js.
 	 */
 	html: boolean;
 	/**
@@ -82,21 +84,10 @@ export interface MarkupLexMode {
 	 */
 	script_container: number;
 	/**
-	 * RCDATA `textarea`/`title` regions (html only — svelte keeps
-	 * expressions live inside them).
-	 */
-	rcdata: boolean;
-	/** `style=`/`on*=` attribute embedding (html only). Ignored when `lex_expression` is set. */
-	special_attrs: boolean;
-	/**
-	 * JS-style line and block comments between attributes emit `comment` leaves
-	 * (svelte only).
-	 */
-	attr_comments: boolean;
-	/**
-	 * Lexes a `{…}` expression at `from`, returning the position after it —
-	 * the svelte hook, null for html/xml. `full` enables the forms allowed only
-	 * outside tags: blocks and declaration tags.
+	 * Lexes a `{…}` expression at `from`, returning the position after it. `full`
+	 * enables the forms allowed only outside tags: blocks and declaration tags.
+	 * Null for html and xml: having one is what makes the mode svelte's, with its
+	 * attribute values, `|modifier`s, and JS-style comments between attributes.
 	 */
 	lex_expression: ((l: Lexer, from: number, end: number, full: boolean) => number) | null;
 }
@@ -109,9 +100,6 @@ export const MARKUP_MODE_HTML: MarkupLexMode = {
 	html: true,
 	script_embed: 'js',
 	script_container: T_LANG_JS,
-	rcdata: true,
-	special_attrs: true,
-	attr_comments: false,
 	lex_expression: null
 };
 
@@ -123,9 +111,6 @@ export const MARKUP_MODE_HTML_INLINE: MarkupLexMode = {
 	html: true,
 	script_embed: null,
 	script_container: 0,
-	rcdata: false,
-	special_attrs: true,
-	attr_comments: false,
 	lex_expression: null
 };
 
@@ -133,9 +118,6 @@ const MODE_XML: MarkupLexMode = {
 	html: false,
 	script_embed: null,
 	script_container: 0,
-	rcdata: false,
-	special_attrs: false,
-	attr_comments: false,
 	lex_expression: null
 };
 
@@ -226,13 +208,45 @@ const special_attr_lang = (text: string, from: number, to: number): string | nul
 	if (len === 5 && matches_ci(text, from, 'style')) return 'css';
 	if (len >= 3 && matches_ci(text, from, 'on')) {
 		for (let k = from + 2; k < to; k++) {
-			const c = text.charCodeAt(k);
-			// \w — letters, digits, `_`
-			if (!is_ascii_alnum(c) && c !== 95) return null;
+			if (!is_ascii_word(text.charCodeAt(k))) return null;
 		}
 		return 'js';
 	}
 	return null;
+};
+
+/** The most chars `find_half_typed_end` looks through, so that a long line stays linear. */
+const MAX_HALF_TYPED_SCAN = 1000;
+
+/**
+ * Returns where a quoted attribute value ends when the `{` at `open` in it is half-typed, as in
+ * `class="a {b" onclick={c}>`, or `end` when it isn't. The quote then opens a string that the
+ * line doesn't close, where those of `{a ? "b" : "c"}` come in pairs before the `}`. It reads
+ * no regexes or comments, so an odd quote in one, after a `quote` or as one, ends a finished
+ * value early, as in `"{a("b").replace(/'/g, "")}"`.
+ */
+const find_half_typed_end = (text: string, open: number, end: number, quote: number): number => {
+	const limit = Math.min(end, open + MAX_HALF_TYPED_SCAN);
+	let first = -1;
+	let depth = 0;
+	let i = open + 1;
+	while (i < limit) {
+		const c = text.charCodeAt(i);
+		if (c === 10) return end;
+		if (c === 34 || c === 39 || c === 96) {
+			if (c === quote && first === -1) first = i;
+			const after = skip_quoted(text, i, limit, c);
+			if (after === i + 1 || text.charCodeAt(after - 1) !== c) {
+				return first === -1 || (after === limit && limit < end) ? end : first;
+			}
+			i = after;
+			continue;
+		}
+		if (c === 123) depth++;
+		else if (c === 125 && depth-- === 0) return end;
+		i++;
+	}
+	return end;
 };
 
 /**
@@ -281,7 +295,8 @@ const lex_markup_expression_value = (
 			}
 			break;
 		}
-		i = lex_expression(l, i, end, false);
+		const expression_end = quote === 0 ? end : find_half_typed_end(text, i, end, quote);
+		i = lex_expression(l, i, expression_end, false);
 		run_start = i;
 	}
 	l.close(i);
@@ -293,21 +308,21 @@ const lex_markup_expression_value = (
  * `attr_equals`, the quotes, and the content: entities for plain values, or
  * (for `style=`/`on*=` special attrs) a `value` container embedding
  * `embed_lang`. The `value` container appears only when the content is non-empty
- * and doesn't start with whitespace.
+ * and doesn't start with whitespace. An opening quote is at `value_start`, just before
+ * the content, and a closing one just after it, before `value_end`.
  */
 const lex_markup_attr_value = (
 	l: Lexer,
 	eq: number,
+	value_start: number,
 	content_start: number,
 	content_end: number,
 	value_end: number,
-	quoted: boolean,
-	closed: boolean,
 	embed_lang: string | null
 ): void => {
 	l.open(T_ATTR_VALUE, eq);
 	l.leaf(T_ATTR_EQUALS, eq, eq + 1);
-	if (quoted) l.leaf(T_ATTR_QUOTE, content_start - 1, content_start);
+	l.leaf(T_ATTR_QUOTE, value_start, content_start);
 	if (embed_lang === null) {
 		lex_markup_entities(l, content_start, content_end);
 	} else if (content_end > content_start && !is_space(l.text.charCodeAt(content_start))) {
@@ -315,7 +330,7 @@ const lex_markup_attr_value = (
 		l.embed(embed_lang, content_start, content_end);
 		l.close(content_end);
 	}
-	if (quoted && closed) l.leaf(T_ATTR_QUOTE, content_end, content_end + 1);
+	l.leaf(T_ATTR_QUOTE, content_end, value_end);
 	l.close(value_end);
 };
 
@@ -409,20 +424,10 @@ const lex_markup_tag = (l: Lexer, i: number, end: number, mode: MarkupLexMode): 
 			tag_end = j + 2;
 			break;
 		}
-		if (mode.attr_comments && c === 47 && j + 1 < end) {
-			// js-style comment between attributes (svelte); a `//` line comment
-			// runs to the newline, a block comment to its closer, and either
-			// extends to the window end when unterminated (editor-style)
-			const c1 = text.charCodeAt(j + 1);
-			if (c1 === 47) {
-				const line_end = scan_to_line_end(text, j, end);
-				l.leaf(T_COMMENT, j, line_end);
-				j = line_end;
-				continue;
-			}
-			if (c1 === 42) {
-				const close = index_within(text, '*/', j + 2, end);
-				const comment_end = close === -1 ? end : close + 2;
+		if (mode.lex_expression !== null && c === 47) {
+			// js-style comment between attributes (svelte)
+			const comment_end = scan_js_comment(text, j, end);
+			if (comment_end > j) {
 				l.leaf(T_COMMENT, j, comment_end);
 				j = comment_end;
 				continue;
@@ -462,51 +467,28 @@ const lex_markup_tag = (l: Lexer, i: number, end: number, mode: MarkupLexMode): 
 			j = lex_markup_expression_value(l, eq, from, end, quote, mode.lex_expression);
 			continue;
 		}
-		let content_start;
-		let content_end;
+		let content_start = v;
+		let content_end = v;
 		let value_end;
-		let quoted = false;
-		let closed = true;
 		if (vc === 34 || vc === 39) {
-			quoted = true;
-			content_start = v + 1;
-			const close_quote = index_within(text, vc === 34 ? '"' : "'", v + 1, end);
-			if (close_quote === -1) {
-				content_end = end;
-				value_end = end;
-				closed = false;
-			} else {
-				content_end = close_quote;
-				value_end = close_quote + 1;
-			}
+			content_start++;
+			const close_quote = index_within(text, vc === 34 ? '"' : "'", content_start, end);
+			content_end = close_quote === -1 ? end : close_quote;
+			value_end = close_quote === -1 ? end : close_quote + 1;
 		} else {
-			content_start = v;
-			let ve = v;
-			while (ve < end && !is_unquoted_value_end(text.charCodeAt(ve))) ve++;
-			content_end = ve;
-			value_end = ve;
+			while (content_end < end && !is_unquoted_value_end(text.charCodeAt(content_end))) {
+				content_end++;
+			}
+			value_end = content_end;
 		}
 
 		// a special attr needs a quoted or non-empty value
-		const special_lang = mode.special_attrs ? special_attr_lang(text, an_start, an_end) : null;
-		if (special_lang !== null && (quoted || content_end > content_start)) {
-			l.open(T_SPECIAL_ATTR, an_start);
-			l.leaf(T_ATTR_NAME, an_start, an_end);
-			lex_markup_attr_value(
-				l,
-				eq,
-				content_start,
-				content_end,
-				value_end,
-				quoted,
-				closed,
-				special_lang
-			);
-			l.close(value_end);
-		} else {
-			lex_markup_attr_name(l, an_start, an_end, mode);
-			lex_markup_attr_value(l, eq, content_start, content_end, value_end, quoted, closed, null);
-		}
+		const special_lang =
+			mode.html && value_end > v ? special_attr_lang(text, an_start, an_end) : null;
+		if (special_lang !== null) l.open(T_SPECIAL_ATTR, an_start);
+		lex_markup_attr_name(l, an_start, an_end, mode);
+		lex_markup_attr_value(l, eq, v, content_start, content_end, value_end, special_lang);
+		if (special_lang !== null) l.close(value_end);
 		j = value_end;
 	}
 	l.close(tag_end);
@@ -526,13 +508,13 @@ const at_name_boundary = (text: string, i: number, end: number): boolean =>
 
 /**
  * Returns the rawtext element name when the tag name at `name_start` is one
- * of html's rawtext (or, with `rcdata`, RCDATA) elements, else null.
+ * of html's rawtext (or, with `html`, RCDATA) elements, else null.
  */
 const rawtext_name_at = (
 	text: string,
 	name_start: number,
 	end: number,
-	rcdata: boolean
+	html: boolean
 ): string | null => {
 	const c = text.charCodeAt(name_start) | 0x20;
 	if (c === 115) {
@@ -543,7 +525,7 @@ const rawtext_name_at = (
 		if (matches_ci(text, name_start, 'style') && at_name_boundary(text, name_start + 5, end)) {
 			return 'style';
 		}
-	} else if (c === 116 && rcdata) {
+	} else if (c === 116 && html) {
 		// t
 		if (matches_ci(text, name_start, 'textarea') && at_name_boundary(text, name_start + 8, end)) {
 			return 'textarea';
@@ -685,7 +667,7 @@ export const lex_markup_construct = (
 	const after_tag = lex_markup_tag(l, i, end, mode);
 	// rawtext elements — opening tags only
 	if (mode.script_embed !== null && after_tag > i + 1 && text.charCodeAt(i + 1) !== 47) {
-		const raw_name = rawtext_name_at(text, i + 1, end, mode.rcdata);
+		const raw_name = rawtext_name_at(text, i + 1, end, mode.html);
 		// HTML ignores a self-closing slash, so `<script/>` still opens script data. In
 		// svelte `/>` ends the element, and `<Script>` is a component. A closed tag's last
 		// events are the leaf of its `>` or `/>`, 3 ints, and a close, 2
@@ -701,8 +683,7 @@ export const lex_markup_construct = (
 };
 
 /**
- * The shared markup window lexer — lexes `[l.pos, l.end)` per `mode`, leaving
- * `l.pos` at `l.end`.
+ * The shared markup window lexer — lexes `[l.pos, l.end)` per `mode`.
  */
 export const lex_markup_window = (l: Lexer, mode: MarkupLexMode): void => {
 	const { text, end } = l;
@@ -724,7 +705,6 @@ export const lex_markup_window = (l: Lexer, mode: MarkupLexMode): void => {
 				: lex_markup_construct(l, next, end, mode);
 	}
 	l.markup_probes_from = end;
-	l.pos = end;
 };
 
 const lex_markup_html = (l: Lexer): void => {

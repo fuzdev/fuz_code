@@ -53,6 +53,12 @@ describe('lexer_bash words', () => {
 			['A="$x" cd test', 'cd'],
 			['A=$(pwd) cd test', 'pwd cd'],
 			['a=test', ''],
+			['a=(!(x) test) cd', 'cd'],
+			['a=(!(x (y) ) test) cd', 'cd'],
+			// an escaped `=` opens no array
+			['a\\=(cd)', 'cd'],
+			// a `[[` left open ends at a `;` before a blank
+			['[[ a ; cd', 'cd'],
 			// a redirect holds no command
 			['a >& test', ''],
 			['a >| test', ''],
@@ -72,6 +78,9 @@ describe('lexer_bash words', () => {
 		for (const [text, expected] of [
 			['for in in in do done; do cd a; done', 'for in do cd done'],
 			['for x do cd; done', 'for do cd done'],
+			['for x; do echo do; done', 'for do echo done'],
+			['select in; do cd; done', 'select do cd done'],
+			['a `for x` `in`', 'for'],
 			['for x\nin test\ndo cd\ndone', 'for in do cd done'],
 			['for ((i = 0; time < 1; i++)) do cd; done', 'for do cd done'],
 			['for ((;;)) { cd a; }\na foo in b', 'for cd'],
@@ -144,6 +153,7 @@ describe('lexer_bash words', () => {
 
 	test('function definitions, both styles', () => {
 		assert.deepEqual(picked('greet() { :; }', ['function']), [['function', 'greet']]);
+		assert.deepEqual(picked('greet ( ) { :; }', ['function']), [['function', 'greet']]);
 		assert.deepEqual(picked('function cleanup { :; }', ['keyword', 'function']), [
 			['keyword', 'function'],
 			['function', 'cleanup']
@@ -450,6 +460,13 @@ describe('lexer_bash numbers, operators, descriptors', () => {
 });
 
 describe('lexer_bash heredocs', () => {
+	test('one with no body, at the end of the text or a substitution', () => {
+		const types = ['heredoc', 'heredoc_delimiter'];
+		assert.deepEqual(picked('cat <<E', types), [['heredoc_delimiter', '<<E']]);
+		assert.deepEqual(picked('cat <<E | a\n', types), [['heredoc_delimiter', '<<E']]);
+		assert.deepEqual(picked('`cat <<E`', types), [['heredoc_delimiter', '<<E']]);
+	});
+
 	test('unquoted heredoc is a container that expands variables', () => {
 		const text = 'cat <<EOF\nhi ${name}\nEOF\n';
 		// `cat` is plain — it is an external command, not a bash builtin

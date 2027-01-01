@@ -208,7 +208,6 @@ describe('lexer_ts regex vs division', () => {
 					l.embed_to_brace('ts', ...first);
 					l.events_len = 0;
 					l.embed_to_brace('ts', ...second);
-					l.pos = l.end;
 				}
 			};
 			const lexed = lex_syntax(text, host, new Map([['ts', lexer_ts]]));
@@ -255,6 +254,24 @@ describe('lexer_ts identifiers', () => {
 			['function', 'foo'],
 			['function_variable', 'f']
 		]);
+	});
+
+	test('an `x` after a digit keeps a constant one', () => {
+		assert.deepEqual(picked('A_2x = MASK_0xFF + Ax', ['constant', 'capitalized_identifier']), [
+			['constant', 'A_2x'],
+			['constant', 'MASK_0xFF'],
+			['capitalized_identifier', 'Ax']
+		]);
+	});
+
+	test('a private function-valued field is one like a public one', () => {
+		assert.deepEqual(
+			picked('class A { #b = () => c; d = () => e; #f = g }', ['function_variable']),
+			[
+				['function_variable', '#b'],
+				['function_variable', 'd']
+			]
+		);
 	});
 
 	test('optional and non-null calls are calls', () => {
@@ -361,7 +378,10 @@ describe('lexer_ts identifiers', () => {
 			['class A { readonly [a]: B }', 'keyword', 'readonly'],
 			['let a: readonly [A, B]', 'keyword', 'readonly'],
 			['let a: readonly {b: C}[]', 'keyword', 'readonly'],
+			['let a: readonly (B | C)[]', 'keyword', 'readonly'],
+			['a as readonly (B | C)[]', 'keyword', 'readonly'],
 			['interface A { readonly 1: a }', 'keyword', 'readonly'],
+			['interface A { readonly as: B }', 'keyword', 'readonly'],
 			['class A { override b() {} }', 'keyword', 'override'],
 			['class A { accessor b = 1 }', 'keyword', 'accessor'],
 			['class A { async #b() {} }', 'keyword', 'async'],
@@ -376,6 +396,10 @@ describe('lexer_ts identifiers', () => {
 			assert.deepInclude(picked(text, [type]), [type, word], text);
 		}
 		assert.deepEqual(picked('async<T>(a)', ['keyword']), []);
+		assert.deepEqual(picked('let a: {readonly(): B}', ['keyword', 'function']), [
+			['keyword', 'let'],
+			['function', 'readonly']
+		]);
 	});
 
 	test('`object` is a builtin only in a type', () => {
@@ -1017,6 +1041,22 @@ describe('lexer_ts type syntax', () => {
 		assert.deepEqual(picked('type A // c\n<T> = Foo', ['type_name']).at(-1), ['type_name', 'Foo']);
 	});
 
+	test('a `(…)` after a `|` and a comment is a grouped type', () => {
+		assert.deepEqual(picked('(a): A | /* b */ (B) => c', ['type']), [['type', 'A | /* b */ (B)']]);
+	});
+
+	test('`keyof` goes on at a `{`', () => {
+		assert.deepEqual(picked('let a: keyof {b: C};', ['type']), [['type', 'keyof {b: C}']]);
+	});
+
+	test('a half-typed type reads the same whatever was lexed before it', () => {
+		const text = 'let a: [b) => c';
+		const first = tokens_of(text);
+		tokens_of('let a: (b: B) => c'); // a parameter list, in the same pooled frame
+		assert.deepEqual(tokens_of(text), first);
+		assert.deepEqual(picked(text, ['type']), [['type', '[b)']]);
+	});
+
 	test('a grouped generic function type is a return type, not a parameter list', () => {
 		assert.deepEqual(picked('const f = (): (<T>(a: T) => T) => { X }', ['type']), [
 			['type', '(<T>(a: T) => T)']
@@ -1207,6 +1247,13 @@ describe('lexer_ts module renames', () => {
 		]) {
 			assert.deepEqual(picked(text, ['type_assertion']), [], text);
 		}
+	});
+
+	test('a comment between the `*` and the `as` changes nothing', () => {
+		assert.deepEqual(
+			picked("import * /* a */ as Ns from 'b';", ['type_assertion', 'class_name']),
+			[]
+		);
 	});
 
 	test('`as` outside a specifier list still asserts', () => {

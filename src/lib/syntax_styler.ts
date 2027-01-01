@@ -20,9 +20,7 @@ export interface SyntaxStylerOptions {
 /** A lexer that emits no events, so its text renders escaped but unstyled. */
 const lexer_plaintext: SyntaxLang = {
 	id: 'plaintext',
-	lex: (l) => {
-		l.pos = l.end;
-	}
+	lex: () => {}
 };
 
 /**

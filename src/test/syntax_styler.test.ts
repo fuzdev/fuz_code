@@ -9,7 +9,7 @@ describe('SyntaxStyler registry', () => {
 		const styler = new SyntaxStyler();
 		assert.ok(styler.has_lang('plaintext')); // registered by default
 		assert.ok(!styler.has_lang('ts'));
-		const lang: SyntaxLang = { id: 'foo', aliases: ['bar'], lex: (l) => (l.pos = l.end) };
+		const lang: SyntaxLang = { id: 'foo', aliases: ['bar'], lex: () => {} };
 		styler.add_lang(lang);
 		assert.ok(styler.has_lang('foo'));
 		assert.ok(styler.has_lang('bar'));

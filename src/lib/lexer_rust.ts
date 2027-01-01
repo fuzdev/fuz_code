@@ -690,7 +690,6 @@ const lex_rust = (l: Lexer): void => {
 		// anything else is plain text
 		i++;
 	}
-	l.pos = end;
 };
 
 /** Rust, registered as `rust` and `rs`. */

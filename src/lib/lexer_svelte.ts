@@ -364,9 +364,6 @@ const SVELTE_MODE: MarkupLexMode = {
 	html: false,
 	script_embed: 'ts',
 	script_container: T_LANG_TS,
-	rcdata: false,
-	special_attrs: false,
-	attr_comments: true,
 	lex_expression: lex_svelte_expression
 };
 

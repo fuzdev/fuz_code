@@ -1,10 +1,11 @@
 import {
-	index_within,
 	is_digit,
 	is_hex_digit,
 	is_space,
 	matches_ci,
+	scan_block_comment,
 	skip_quoted,
+	skip_space,
 	token_type,
 	trim_space_end,
 	type Lexer,
@@ -76,15 +77,6 @@ const is_css_ident = (c: number): boolean =>
 const is_css_ident_start = (c: number): boolean =>
 	(c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 45 || c === 95 || c >= 0xa0;
 
-/**
- * Scans a block comment from the slash-star at `i`, returning the exclusive
- * end. Unterminated comments extend to the window end.
- */
-const scan_css_comment = (text: string, i: number, end: number): number => {
-	const close = index_within(text, '*/', i + 2, end);
-	return close === -1 ? end : close + 2;
-};
-
 /** Returns the index of the `)` that ends an unquoted url's content at `from`, or `end`. */
 const scan_css_url_close = (text: string, from: number, end: number): number => {
 	let j = from;
@@ -102,8 +94,7 @@ const scan_css_url_close = (text: string, from: number, end: number): number => 
  */
 const scan_css_unquoted_url = (text: string, i: number, end: number): number => {
 	if (i < 3 || !matches_ci(text, i - 3, 'url') || is_css_ident(text.charCodeAt(i - 4))) return -1;
-	let j = i + 1;
-	while (j < end && is_space(text.charCodeAt(j))) j++;
+	const j = skip_space(text, i + 1, end);
 	const c = text.charCodeAt(j);
 	if (c === 34 || c === 39) return -1;
 	const close = scan_css_url_close(text, j, end);
@@ -132,7 +123,7 @@ const scan_to_terminator = (text: string, i: number, end: number): number => {
 		if (c === 34 || c === 39) {
 			j = skip_quoted(text, j, end, c);
 		} else if (c === 47 && text.charCodeAt(j + 1) === 42) {
-			j = scan_css_comment(text, j, end);
+			j = scan_block_comment(text, j, end);
 		} else if (c === 40) {
 			const url_end = scan_css_unquoted_url(text, j, end);
 			if (url_end === -1) {
@@ -243,7 +234,7 @@ const lex_css_value = (l: Lexer, from: number, to: number, is_atrule: boolean): 
 			continue;
 		}
 		if (c === 47 && text.charCodeAt(i + 1) === 42) {
-			const close = scan_css_comment(text, i, to);
+			const close = scan_block_comment(text, i, to);
 			l.leaf(T_COMMENT, i, close);
 			i = close;
 			continue;
@@ -285,8 +276,7 @@ const lex_css_value = (l: Lexer, from: number, to: number, is_atrule: boolean): 
 				i = lex_css_url(l, i, ident_end, to);
 				continue;
 			}
-			const next = ident_end;
-			const nc = text.charCodeAt(next);
+			const nc = text.charCodeAt(ident_end);
 			if (nc === 40) {
 				l.leaf(T_FUNCTION, i, ident_end);
 				i = ident_end;
@@ -329,8 +319,7 @@ const lex_css_url = (l: Lexer, i: number, word_end: number, to: number): number 
 	l.open(T_URL, i);
 	l.leaf(T_FUNCTION, i, word_end);
 	l.leaf(T_PUNCTUATION, word_end, word_end + 1); // `(`
-	let j = word_end + 1;
-	while (j < to && is_space(text.charCodeAt(j))) j++;
+	let j = skip_space(text, word_end + 1, to);
 	const c = text.charCodeAt(j);
 	if (c === 34 || c === 39) {
 		const str_end = skip_quoted(text, j, to, c);
@@ -354,13 +343,11 @@ const lex_css_url = (l: Lexer, i: number, word_end: number, to: number): number 
  */
 const lex_css_declaration = (l: Lexer, from: number, to: number): void => {
 	const { text } = l;
-	let i = from;
-	while (i < to && is_space(text.charCodeAt(i))) i++;
+	const i = skip_space(text, from, to);
 	if (i < to && is_css_ident_start(text.charCodeAt(i))) {
 		let name_end = i + 1;
 		while (name_end < to && is_css_ident(text.charCodeAt(name_end))) name_end++;
-		let after = name_end;
-		while (after < to && is_space(text.charCodeAt(after))) after++;
+		const after = skip_space(text, name_end, to);
 		if (after < to && text.charCodeAt(after) === 58) {
 			l.leaf(T_PROPERTY, i, name_end);
 			l.leaf(T_PUNCTUATION, after, after + 1); // `:`
@@ -403,7 +390,7 @@ const lex_css = (l: Lexer): void => {
 			continue;
 		}
 		if (c === 47 && text.charCodeAt(i + 1) === 42) {
-			const close = scan_css_comment(text, i, end);
+			const close = scan_block_comment(text, i, end);
 			l.leaf(T_COMMENT, i, close);
 			i = close;
 			continue;
@@ -435,7 +422,6 @@ const lex_css = (l: Lexer): void => {
 			}
 		}
 	}
-	l.pos = end;
 };
 
 /** CSS, registered as `css`. */

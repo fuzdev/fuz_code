@@ -153,30 +153,22 @@ const LINE_HR = 5;
 const LINE_LIST = 6;
 
 /**
- * Returns which block the line `[ls, le)` starts, or `LINE_TEXT` for none. It's
- * `LINE_FENCE` at any indentation, which `lex_md_line` checks against the list item that
- * the line is in.
+ * Returns which block the line `[ls, le)` opens, or `LINE_TEXT` for none. `start` is its first
+ * char past the indentation. It's `LINE_FENCE` at any indentation, which `lex_md_line` checks
+ * against the list item that the line is in.
  */
-const md_line_kind = (text: string, ls: number, le: number): number => {
-	if (ls >= le) return LINE_BLANK;
+const md_line_kind = (text: string, ls: number, start: number, le: number): number => {
+	if (start === le) return LINE_BLANK;
 	const c = text.charCodeAt(ls);
 	if (!is_block_start(c)) return LINE_TEXT;
 
-	const m = is_line_space(c) ? skip_line_space(text, ls, le) : ls;
-	if (m === le) return LINE_BLANK;
-	const mc = text.charCodeAt(m);
-	if ((mc === 96 || mc === 126) && is_md_fence_open(text, m, le)) return LINE_FENCE;
+	if (is_md_fence_open(text, start, le)) return LINE_FENCE;
 
 	// heading — 1-6 `#`s, then whitespace, then content
 	if (c === 35) {
 		let h = ls + 1;
 		while (h < le && h - ls < 6 && text.charCodeAt(h) === 35) h++;
-		if (
-			h < le &&
-			text.charCodeAt(h) !== 35 &&
-			is_line_space(text.charCodeAt(h)) &&
-			has_inline_content(text, h + 1, le)
-		) {
+		if (is_line_space(text.charCodeAt(h)) && has_inline_content(text, h + 1, le)) {
 			return LINE_HEADING;
 		}
 	}
@@ -192,65 +184,60 @@ const md_line_kind = (text: string, ls: number, le: number): number => {
 	}
 
 	// list item — optional indent, `-`/`*` marker, whitespace, content
+	const mc = text.charCodeAt(start);
 	if (
 		(mc === 45 || mc === 42) &&
-		m + 1 < le &&
-		is_line_space(text.charCodeAt(m + 1)) &&
-		has_inline_content(text, m + 2, le)
+		is_line_space(text.charCodeAt(start + 1)) &&
+		has_inline_content(text, start + 2, le)
 	) {
 		return LINE_LIST;
 	}
 	return LINE_TEXT;
 };
 
-/**
- * Returns where a line's text starts, past its indentation and any `>`, list, and
- * number markers.
- */
-const skip_line_markers = (text: string, ls: number, le: number): number => {
-	let i = skip_line_space(text, ls, le);
-	while (i < le) {
-		const c = text.charCodeAt(i);
-		let j = i + 1;
-		if (c !== 62) {
-			if (is_digit(c)) {
-				while (j < le && is_digit(text.charCodeAt(j))) j++;
-				const d = text.charCodeAt(j++);
-				if (d !== 46 && d !== 41) return i; // . )
-			} else if (c !== 45 && c !== 42 && c !== 43) {
-				return i; // not - * +
-			}
-			if (j < le && !is_line_space(text.charCodeAt(j))) return i;
-		}
-		i = skip_line_space(text, j, le);
+/** Returns the exclusive end of the list marker at `i`, such as `-` or `12.`, or `-1`. */
+const scan_list_marker = (text: string, i: number, le: number): number => {
+	const c = text.charCodeAt(i);
+	let j = i + 1;
+	if (is_digit(c)) {
+		while (j < le && is_digit(text.charCodeAt(j))) j++;
+		const d = text.charCodeAt(j);
+		if (j - i > 9 || (d !== 46 && d !== 41)) return -1; // . )
+		j++;
+	} else if (c !== 45 && c !== 42 && c !== 43) {
+		return -1; // not - * +
 	}
-	return le;
+	return j >= le || is_line_space(text.charCodeAt(j)) ? j : -1;
+};
+
+/** Returns where the text of a line starts, past the `>` and list markers from `i` on. */
+const skip_line_markers = (text: string, i: number, le: number): number => {
+	let j = i;
+	while (j < le) {
+		const marker_end = text.charCodeAt(j) === 62 ? j + 1 : scan_list_marker(text, j, le);
+		if (marker_end === -1) break;
+		j = skip_line_space(text, marker_end, le);
+	}
+	return j;
 };
 
 /**
- * Whether the line `[ls, le)` can't continue the paragraph before it, by its `kind` and
- * by the markers of the blocks that otherwise lex as text: numbered items, `+` items, the
- * `===` under a heading, and empty headings. `quoted` is for a paragraph in a blockquote,
- * whose lines can each have the `>` before a marker or a fence.
+ * Whether the line `[ls, le)` can't continue the paragraph before it. Beside the lines that
+ * `md_line_kind` tells from text, those are the ones that start a block that lexes as text:
+ * numbered and `+` items, indented blockquotes, the `===` under a heading, and headings with
+ * no text. `quoted` is for a paragraph in a blockquote, whose lines can each start with a `>`.
  */
-const ends_md_paragraph = (
-	text: string,
-	ls: number,
-	le: number,
-	kind: number,
-	quoted: boolean
-): boolean => {
-	if (kind !== LINE_TEXT && !(quoted && kind === LINE_QUOTE)) return true;
-	let i = skip_line_space(text, ls, le);
-	if (!is_block_start(text.charCodeAt(i))) return false;
-	if (text.charCodeAt(i) === 62) {
-		if (!quoted) return true;
-		i = skip_line_space(text, i + 1, le);
-		if (i === le) return true;
+const ends_md_paragraph = (text: string, ls: number, le: number, quoted: boolean): boolean => {
+	let from = ls;
+	if (quoted) {
+		const marker = skip_line_space(text, ls, le);
+		if (text.charCodeAt(marker) === 62) from = skip_line_space(text, marker + 1, le);
 	}
+	const i = skip_line_space(text, from, le);
+	if (md_line_kind(text, from, i, le) !== LINE_TEXT) return true;
 	return (
-		skip_line_markers(text, i, le) !== i ||
-		is_md_fence_open(text, i, le) ||
+		text.charCodeAt(i) === 62 ||
+		scan_list_marker(text, i, le) !== -1 ||
 		is_run_line(text, i, le, 61, le) || // ===
 		is_run_line(text, i, le, 35, i + 6) // a heading with no text
 	);
@@ -306,7 +293,10 @@ const find_code_span_close = (
 	const len = run_end - i;
 	if (len > MAX_CODE_SPAN_RUN) return -1;
 	const { unclosed_from, unclosed_to } = cache;
-	if (run_end >= unclosed_from[len]! && line_end <= unclosed_to[len]!) return -1;
+	const searched_from = unclosed_from[len];
+	if (searched_from !== undefined && run_end >= searched_from && line_end <= unclosed_to[len]!) {
+		return -1;
+	}
 	let limit = line_end;
 	let j = run_end;
 	while (true) {
@@ -340,25 +330,24 @@ const scan_md_paragraph = (text: string, le: number, end: number, quoted: boolea
 		const ls = next_line_start(text, last, end);
 		if (ls >= end) return last;
 		const next_le = scan_to_line_end(text, ls, end);
-		if (ends_md_paragraph(text, ls, next_le, md_line_kind(text, ls, next_le), quoted)) return last;
+		if (ends_md_paragraph(text, ls, next_le, quoted)) return last;
 		last = next_le;
 	}
 };
 
 /**
- * Returns the index of the first `ds`, whose char is `code`, in `[from, line_end)` and
- * outside code spans, which bind tighter than emphasis, or `-1`.
+ * Returns the index of the first `code`, an emphasis delimiter, in `[from, line_end)` and
+ * outside code spans, which bind tighter, or `-1`.
  */
 const find_emphasis_delimiter = (
-	text: string,
+	l: Lexer,
 	from: number,
 	line_end: number,
 	code: number,
-	ds: string,
-	end: number,
 	cache: MdScanCache
 ): number => {
-	const at = text.indexOf(ds, from);
+	const { text } = l;
+	const at = text.indexOf(code === 42 ? '*' : code === 95 ? '_' : '~', from);
 	if (at === -1 || at >= line_end) return -1;
 	cache.backtick = advance_probe(text, cache.backtick, from, '`');
 	if (cache.backtick >= at) return at; // no code span comes before it
@@ -371,79 +360,57 @@ const find_emphasis_delimiter = (
 			continue;
 		}
 		const run_end = scan_run(text, j, line_end, 96);
-		const close = find_code_span_close(text, j, run_end, line_end, end, cache);
+		const close = find_code_span_close(text, j, run_end, line_end, l.end, cache);
 		j = close === -1 ? run_end : close + run_end - j;
 	}
 	return -1;
 };
 
 /**
- * Lexes an emphasis form at the delimiter `code` at `i` — the double form
- * (`**`/`__`/`~~`) into `double_type`, falling back to the single form
- * (`*`/`_`) into `italic` when allowed. Matching rules: the interior is
- * free of the delimiter char, except in code spans, with non-space first/last
- * chars; `_` forms require word boundaries outside. Returns the next scan position.
+ * Lexes emphasis at the `*`, `_`, or `~` at `i`, whose char is `code`: bold for two, or a
+ * strikethrough for `~~`, and italic for one. It closes at the next such char on the line
+ * outside code spans, which has to be doubled as the opener is, with no space inside either
+ * delimiter. A `_` form also needs word boundaries outside. Returns the next scan position,
+ * `i + 1` when it isn't emphasis.
  */
 const lex_md_emphasis = (
 	l: Lexer,
 	i: number,
 	line_end: number,
 	code: number,
-	ds: string,
-	double_type: number,
-	word_boundary: boolean,
-	allow_single: boolean,
 	cache: MdScanCache
 ): number => {
-	const { text, end } = l;
-	if (word_boundary && is_ascii_word(text.charCodeAt(i - 1))) return i + 1;
-	if (text.charCodeAt(i + 1) === code) {
-		// double form — interior is [i+2, k), closer [k, k+2)
-		const k = find_emphasis_delimiter(text, i + 2, line_end, code, ds, end, cache);
-		if (
-			k !== -1 &&
-			k + 1 < line_end &&
-			k > i + 2 &&
-			text.charCodeAt(k + 1) === code &&
-			!is_space(text.charCodeAt(i + 2)) &&
-			!is_space(text.charCodeAt(k - 1)) &&
-			(!word_boundary || !is_ascii_word(text.charCodeAt(k + 2)))
-		) {
-			l.open(double_type, i);
-			l.leaf(T_PUNCTUATION, i, i + 2);
-			l.leaf(T_PUNCTUATION, k, k + 2);
-			l.close(k + 2);
-			return k + 2;
-		}
-		if (!allow_single) return i + 1;
-	}
-	if (!allow_single) return i + 1;
-	// single form — interior is [i+1, k)
-	const k = find_emphasis_delimiter(text, i + 1, line_end, code, ds, end, cache);
+	const { text } = l;
+	if (code === 95 && is_ascii_word(text.charCodeAt(i - 1))) return i + 1;
+	const double = text.charCodeAt(i + 1) === code;
+	if (!double && code === 126) return i + 1;
+	const from = double ? i + 2 : i + 1;
+	const k = find_emphasis_delimiter(l, from, line_end, code, cache);
+	if (k <= from || (double && text.charCodeAt(k + 1) !== code)) return i + 1;
+	const close = double ? k + 2 : k + 1;
 	if (
-		k > i + 1 &&
-		!is_space(text.charCodeAt(i + 1)) &&
-		!is_space(text.charCodeAt(k - 1)) &&
-		(!word_boundary || !is_ascii_word(text.charCodeAt(k + 1)))
+		close > line_end ||
+		is_space(text.charCodeAt(from)) ||
+		is_space(text.charCodeAt(k - 1)) ||
+		(code === 95 && is_ascii_word(text.charCodeAt(close)))
 	) {
-		l.open(T_ITALIC, i);
-		l.leaf(T_PUNCTUATION, i, i + 1);
-		l.leaf(T_PUNCTUATION, k, k + 1);
-		l.close(k + 1);
-		return k + 1;
+		return i + 1;
 	}
-	return i + 1;
+	l.open(double ? (code === 126 ? T_STRIKETHROUGH : T_BOLD) : T_ITALIC, i);
+	l.leaf(T_PUNCTUATION, i, from);
+	l.leaf(T_PUNCTUATION, k, close);
+	l.close(close);
+	return close;
 };
 
 /**
- * The scan's `advance_probe` caches for a link's `]` and `)`. One spans the whole
- * window. Uncached, or cached only per line, a document with an unclosed `[x](` on every line would search ahead from
- * each one, O(n²) in all.
+ * What a scan carries from line to line: where its searches ahead ended, so that a repeated one
+ * stays linear, and the blocks that the line is in.
  */
 interface MdScanCache {
+	/** The next `]`, `)`, and backtick, by `advance_probe`. */
 	rbracket: number;
 	rparen: number;
-	/** The next backtick. */
 	backtick: number;
 	/**
 	 * The end of the paragraph that holds the line being lexed, when that's past the
@@ -453,10 +420,11 @@ interface MdScanCache {
 	/**
 	 * By length, where the last search for a closing run that found none started, and where it
 	 * ended, which is the end of the line, the paragraph, or the text. An escaped backtick
-	 * splits a run, so many openers can have a length that no later run has.
+	 * splits a run, so many openers can have a length that no later run has. Empty until a
+	 * search fails: two typed arrays per call took longer than lexing a sentence.
 	 */
-	unclosed_from: Int32Array;
-	unclosed_to: Int32Array;
+	unclosed_from: Array<number | undefined>;
+	unclosed_to: Array<number | undefined>;
 	/** Whether a code span on the line can close on a later one. */
 	wraps: boolean;
 	/** Whether the line's paragraph is in a blockquote. */
@@ -570,12 +538,11 @@ const lex_md_inline = (
 		if (part_end === span_end) cache.span_close = -1;
 		if (i > line_end) line_end = scan_to_line_end(text, i, construct_end);
 	}
-	while (i < line_end) {
-		const c = text.charCodeAt(i);
-		if (c > 127 || MD_INLINE_START[c] === 0) {
-			i++;
-			continue;
-		}
+	while (true) {
+		// most of the time on prose goes here, and as part of the loop below it took longer
+		let c = 0;
+		while (i < line_end && ((c = text.charCodeAt(i)) > 127 || MD_INLINE_START[c] === 0)) i++;
+		if (i >= line_end) break;
 		if (c === 60) {
 			// < — raw markup construct. A `<script>` named in a sentence is only a tag: one
 			// takes the lines after it only where it starts its line
@@ -632,27 +599,12 @@ const lex_md_inline = (
 			if (i > line_end) line_end = scan_to_line_end(text, i, construct_end);
 			continue;
 		}
-		if (c === 42) {
-			// *
-			i = lex_md_emphasis(l, i, line_end, 42, '*', T_BOLD, false, true, cache);
-			continue;
-		}
-		if (c === 95) {
-			// _
-			i = lex_md_emphasis(l, i, line_end, 95, '_', T_BOLD, true, true, cache);
-			continue;
-		}
-		if (c === 126) {
-			// ~
-			i = lex_md_emphasis(l, i, line_end, 126, '~', T_STRIKETHROUGH, false, false, cache);
-			continue;
-		}
 		if (c === 91) {
 			// [
 			i = lex_md_link(l, i, line_end, cache);
 			continue;
 		}
-		i++;
+		i = lex_md_emphasis(l, i, line_end, c, cache); // * _ ~
 	}
 	return i;
 };
@@ -708,10 +660,9 @@ const lex_md_fence = (
 	start: number,
 	le: number,
 	next: number,
-	end: number,
 	cache: MdScanCache
 ): number => {
-	const { text } = l;
+	const { text, end } = l;
 	const indent = cache.items[cache.item_depth]!; // the item's content column, or `0`
 	const code = text.charCodeAt(start);
 	const run_end = scan_run(text, start, le, code);
@@ -759,29 +710,19 @@ const lex_md_fence = (
 	return next_line_start(text, close_le, end);
 };
 
-/** Returns the exclusive end of the list marker at `i`, such as `-` or `12.`, or `-1`. */
-const scan_list_marker = (text: string, i: number, le: number): number => {
-	const c = text.charCodeAt(i);
-	let j = i + 1;
-	if (is_digit(c)) {
-		while (j < le && is_digit(text.charCodeAt(j))) j++;
-		const d = text.charCodeAt(j);
-		if (j - i > 9 || (d !== 46 && d !== 41)) return -1; // . )
-		j++;
-	} else if (c !== 45 && c !== 42 && c !== 43) {
-		return -1; // not - * +
-	}
-	return j >= le || is_line_space(text.charCodeAt(j)) ? j : -1;
-};
-
 /**
  * Updates the block state in `cache` for a line that isn't blank, and returns whether the
  * line is in, opens, or closes a fence that isn't lexed as one: in a blockquote, on the
  * line of a list marker, or indented too far. A stray backtick in the code of one would
  * otherwise pair with one lines below.
  */
-const track_md_line = (text: string, ls: number, le: number, cache: MdScanCache): boolean => {
-	const start = skip_line_space(text, ls, le);
+const track_md_line = (
+	text: string,
+	ls: number,
+	start: number,
+	le: number,
+	cache: MdScanCache
+): boolean => {
 	let col = scan_column(text, ls, start, 0);
 
 	if (cache.fence_len !== 0) {
@@ -839,18 +780,18 @@ const lex_md_line = (
 	ls: number,
 	le: number,
 	next: number,
-	end: number,
 	cache: MdScanCache
 ): number => {
-	const { text } = l;
-	const kind = md_line_kind(text, ls, le);
+	const { text, end } = l;
+	const start = skip_line_space(text, ls, le);
+	const kind = md_line_kind(text, ls, start, le);
 	if (kind === LINE_BLANK) return next;
 	let in_fence = false;
 	// most lines skip this
 	if (cache.fence_len !== 0 || cache.item_depth !== 0 || is_block_start(text.charCodeAt(ls))) {
-		in_fence = track_md_line(text, ls, le, cache);
+		in_fence = track_md_line(text, ls, start, le, cache);
 		if (kind === LINE_FENCE && !in_fence) {
-			return lex_md_fence(l, skip_line_space(text, ls, le), le, next, end, cache);
+			return lex_md_fence(l, start, le, next, cache);
 		}
 	}
 	if (kind === LINE_HR) {
@@ -864,8 +805,7 @@ const lex_md_line = (
 
 	if (kind === LINE_TEXT || kind === LINE_FENCE) {
 		// paragraph text, or a fence line indented too far — markup constructs may span lines
-		const after = lex_md_inline(l, ls, le, end, cache);
-		return after > le ? next_line_start(text, scan_to_line_end(text, after, end), end) : next;
+		return next_line_start(text, lex_md_inline(l, ls, le, end, cache), end);
 	}
 
 	// a container of one line, with a marker
@@ -879,7 +819,7 @@ const lex_md_line = (
 		type = T_HEADING;
 		punctuation = T_HEADING_PUNCTUATION;
 	} else {
-		marker_end = skip_line_space(text, ls, le) + 1;
+		marker_end = start + 1;
 		type = T_LIST;
 		punctuation = T_PUNCTUATION;
 	}
@@ -898,8 +838,8 @@ const lex_md = (l: Lexer): void => {
 		rparen: -1,
 		backtick: -1,
 		paragraph_end: -1,
-		unclosed_from: new Int32Array(MAX_CODE_SPAN_RUN + 1),
-		unclosed_to: new Int32Array(MAX_CODE_SPAN_RUN + 1).fill(-1),
+		unclosed_from: [],
+		unclosed_to: [],
 		wraps: false,
 		quoted: false,
 		span_close: -1,
@@ -914,15 +854,9 @@ const lex_md = (l: Lexer): void => {
 	let i = l.pos;
 	while (i < end) {
 		const le = scan_to_line_end(text, i, end);
-		if (le === i) {
-			// blank line
-			i = next_line_start(text, i, end);
-			continue;
-		}
-		i = lex_md_line(l, i, le, next_line_start(text, le, end), end, cache);
+		i = lex_md_line(l, i, le, next_line_start(text, le, end), cache);
 	}
 	l.markup_probes_from = end;
-	l.pos = end;
 };
 
 interface MdSnippetFence {

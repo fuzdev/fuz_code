@@ -591,6 +591,30 @@ describe('lexer_svelte tags', () => {
 		]);
 	});
 
+	test('a half-typed expression in a quoted value ends at its quote', () => {
+		for (const half of ['{', '{x', "{x ? 'd' :"]) {
+			const text = `<a b="c ${half}" d="e" f={g}>"h"</a>\n<i>{j}</i>`;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
+			assert.deepEqual(picked(text, ['attr_name', 'attr_value', 'svelte_expression']), [
+				['attr_name', 'b'],
+				['attr_value', `="c ${half}"`],
+				['svelte_expression', half],
+				['attr_name', 'd'],
+				['attr_value', '="e"'],
+				['attr_name', 'f'],
+				['attr_value', '={g}'],
+				['svelte_expression', '{g}'],
+				['svelte_expression', '{j}']
+			]);
+		}
+		// one that goes on to the next line isn't half-typed
+		assert.deepEqual(picked('<a b="{x ? "c"\n: "d"}" e>', ['attr_name', 'attr_value']), [
+			['attr_name', 'b'],
+			['attr_value', '="{x ? "c"\n: "d"}"'],
+			['attr_name', 'e']
+		]);
+	});
+
 	test('an unquoted value runs through its expressions and ends at `=` or `/>`', () => {
 		for (const text of ['<a b={x}{y}px c>', '<a b=c{x}/>', '<a b={x}/>', '<a b=c=d>', '<a b=/>']) {
 			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
@@ -648,7 +672,7 @@ describe('lexer_svelte tags', () => {
 	});
 
 	test('an unterminated quoted value, or an expression in one, extends to the end', () => {
-		for (const text of ['<a b="c {d} e>', '<a b="c {d" e>']) {
+		for (const text of ['<a b="c {d} e>', '<a b="c {d e>']) {
 			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'svelte')), []);
 			assert.deepEqual(picked(text, ['attr_value']), [['attr_value', text.slice(4)]]);
 		}

@@ -1,10 +1,9 @@
 import {
-	index_within,
 	is_digit,
 	is_ident_start,
 	is_space,
 	scan_ident,
-	scan_to_line_end,
+	scan_js_comment,
 	skip_quoted,
 	token_type,
 	type Lexer,
@@ -74,16 +73,8 @@ const lex_json = (l: Lexer): void => {
 		}
 		if (c === 47) {
 			// `/` — jsonc comments
-			const c2 = i + 1 < end ? text.charCodeAt(i + 1) : 0;
-			if (c2 === 47) {
-				const line_end = scan_to_line_end(text, i, end);
-				l.leaf(T_COMMENT, i, line_end);
-				i = line_end;
-				continue;
-			}
-			if (c2 === 42) {
-				const close = index_within(text, '*/', i + 2, end);
-				const comment_end = close === -1 ? end : close + 2;
+			const comment_end = scan_js_comment(text, i, end);
+			if (comment_end > i) {
 				l.leaf(T_COMMENT, i, comment_end);
 				i = comment_end;
 				continue;
@@ -125,7 +116,6 @@ const lex_json = (l: Lexer): void => {
 		}
 		i++;
 	}
-	l.pos = i;
 };
 
 /** JSON, registered as `json` and `jsonc`. Both accept line and block comments. */

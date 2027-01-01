@@ -77,6 +77,38 @@ describe('lexer_css comments and strings', () => {
 });
 
 describe('lexer_css values', () => {
+	test('what would end a declaration or a rule does not inside a string, parens, or brackets', () => {
+		assert.deepEqual(picked('a { b: "};{"; c: d }', ['selector', 'string', 'property']), [
+			['selector', 'a'],
+			['property', 'b'],
+			['string', '"};{"'],
+			['property', 'c']
+		]);
+		assert.deepEqual(picked("a[b=';{'] { c: d }", ['selector']), [['selector', "a[b=';{']"]]);
+		assert.deepEqual(picked('a { b: c(d;e); f: g }', ['selector', 'property']), [
+			['selector', 'a'],
+			['property', 'b'],
+			['property', 'f']
+		]);
+		assert.deepEqual(picked('a { b: [c;d]; e: f }', ['selector', 'property']), [
+			['selector', 'a'],
+			['property', 'b'],
+			['property', 'e']
+		]);
+	});
+
+	test('a space can come before the colon of a declaration', () => {
+		assert.deepEqual(picked('a { b : c }', ['property']), [['property', 'b']]);
+	});
+
+	test('an exponent is part of a number', () => {
+		assert.deepEqual(picked('a { b: 1e3 2E-4px 5em }', ['number']), [
+			['number', '1e3'],
+			['number', '2E-4px'],
+			['number', '5em']
+		]);
+	});
+
 	test('functions and url() containers', () => {
 		assert.deepEqual(tokens_of('.a { background: url("x.png"); }').slice(2), [
 			['property', 'background'],

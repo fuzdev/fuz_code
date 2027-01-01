@@ -1,6 +1,5 @@
 import {
 	advance_probe,
-	index_within,
 	is_digit,
 	is_hex_digit,
 	is_ident,
@@ -8,6 +7,7 @@ import {
 	is_space,
 	is_upper,
 	scan_ident,
+	scan_js_comment,
 	scan_to_line_end,
 	skip_quoted,
 	skip_space,
@@ -84,7 +84,7 @@ const T_TYPE = token_type('type');
 // word classification kinds
 const K_KEYWORD = 1; // unconditional keyword
 const K_SPECIAL = 2; // unconditional special_keyword
-const K_TS = 3; // ts-only unconditional keyword
+const K_KEYOF = 3; // `K_KEYWORD`, but as a type it can go on at a `{`
 const K_ASYNC = 4; // keyword before `function`/`*`/`(`/ident
 const K_GET_SET = 5; // keyword before ident/`#`/`[`
 const K_ASSERT = 6; // keyword before `{`
@@ -102,14 +102,15 @@ const WORDS: Map<string, number> = words_map(
 	[
 		K_KEYWORD,
 		'class const debugger delete enum extends function implements in instanceof let ' +
-			'new null package private protected public static super this typeof undefined var void with'
+			'new null package private protected public static super this typeof undefined var void with ' +
+			'require'
 	],
 	[
 		K_SPECIAL,
 		'await break case catch continue default do else export finally for if import ' +
 			'return switch throw try while yield'
 	],
-	[K_TS, 'keyof require'],
+	[K_KEYOF, 'keyof'],
 	[K_TS_COND, 'asserts infer interface module namespace'],
 	[K_ASYNC, 'async'],
 	[K_GET_SET, 'get set'],
@@ -212,52 +213,6 @@ const FF_ALIAS = 4; // a `type` alias whose `=` hasn't come
  */
 const MAX_SCAN = 600;
 
-/**
- * The `advance_probe` caches of the heuristic scans. Each scan can only succeed
- * if its success char (`>` for generics, `)` for arrow params) occurs within its
- * `MAX_SCAN` window, so a probe for that char skips the scans that cannot, which
- * angle- or paren-dense text would otherwise pay for at every occurrence.
- *
- * The other two hold what a failed `scan_regex_body` learned about its line.
- */
-interface TsScanCache {
-	next_gt: number;
-	next_rparen: number;
-	/** Where the last failed regex scan of a line's rest ended. */
-	regex_line_end: number;
-	/** A `/` between the last failed scan's own and this index starts no regex. */
-	regex_dead_end: number;
-}
-
-const create_ts_scan_cache = (): TsScanCache => ({
-	next_gt: -1,
-	next_rparen: -1,
-	regex_line_end: -1,
-	regex_dead_end: -1
-});
-
-/**
- * Scans a `'` or `"` string from `from`, returning the exclusive end.
- * Handles escapes and line continuations; unterminated stops at the newline.
- */
-const scan_ts_string = (text: string, from: number, end: number, quote: number): number => {
-	let i = from + 1;
-	while (i < end) {
-		const c = text.charCodeAt(i);
-		if (c === 92) {
-			// escape; a `\` before a newline continues the string
-			i += text.charCodeAt(i + 1) === 13 && text.charCodeAt(i + 2) === 10 ? 3 : 2;
-		} else if (c === quote) {
-			return i + 1;
-		} else if (c === 10 || c === 13) {
-			return i;
-		} else {
-			i++;
-		}
-	}
-	return end;
-};
-
 /** Scans decimal digits, and any `_` before another digit, returning the exclusive end. */
 const scan_ts_decimal = (text: string, from: number, end: number): number => {
 	let j = from;
@@ -332,11 +287,13 @@ const scan_ts_number = (text: string, i: number, end: number): number => {
  * operand boundaries and misread a later `>` as the match (e.g. two comparisons
  * in `a < b} ${c > (d)`).
  */
-const scan_balanced_angle = (text: string, i: number, end: number, cache: TsScanCache): number => {
+const scan_balanced_angle = (l: Lexer, i: number, end: number): number => {
+	const { text } = l;
 	const limit = i + MAX_SCAN < end ? i + MAX_SCAN : end;
-	// success needs a `>` within the window — skip the scan when there is none
-	cache.next_gt = advance_probe(text, cache.next_gt, i + 1, '>');
-	if (cache.next_gt >= limit) return -1;
+	// success needs a `>` within the window, and angle-dense text without one would pay for a
+	// scan at every `<`
+	l.next_gt = advance_probe(text, l.next_gt, i + 1, '>');
+	if (l.next_gt >= limit) return -1;
 	let depth = 0;
 	let group = 0; // combined `(`/`{`/`[` nesting — valid input nests properly
 	let extended = false; // searched for once, so many `?`s stay linear
@@ -414,11 +371,12 @@ const is_operand_end = (c: number): boolean => is_ident(c) || c === 41 || c === 
  * groups but never a stray closer, so one marks a boundary the scan must not
  * cross.
  */
-const scan_balanced_parens = (text: string, i: number, end: number, cache: TsScanCache): number => {
+const scan_balanced_parens = (l: Lexer, i: number, end: number): number => {
+	const { text } = l;
 	const limit = i + MAX_SCAN < end ? i + MAX_SCAN : end;
-	// success needs a `)` within the window — skip the scan when there is none
-	cache.next_rparen = advance_probe(text, cache.next_rparen, i + 1, ')');
-	if (cache.next_rparen >= limit) return -1;
+	// success needs a `)` within the window, as with the `>` of `scan_balanced_angle`
+	l.next_rparen = advance_probe(text, l.next_rparen, i + 1, ')');
+	if (l.next_rparen >= limit) return -1;
 	let depth = 0;
 	let group = 0; // combined `{`/`[` nesting — valid input nests properly
 	let j = i;
@@ -453,12 +411,8 @@ const scan_balanced_parens = (text: string, i: number, end: number, cache: TsSca
  * past whitespace), then optional `async`, then a `function` keyword,
  * `(params) =>`, or `param =>`.
  */
-const is_function_variable = (
-	text: string,
-	after: number,
-	end: number,
-	cache: TsScanCache
-): boolean => {
+const is_function_variable = (l: Lexer, after: number, end: number): boolean => {
+	const { text } = l;
 	const c = text.charCodeAt(after);
 	if (c === 61) {
 		// `=` — but not `==`/`=>`/`===`
@@ -477,7 +431,7 @@ const is_function_variable = (
 	const c3 = text.charCodeAt(j);
 	if (c3 === 40) {
 		// `(params)` then optional `: type` then `=>`
-		const close = scan_balanced_parens(text, j, end, cache);
+		const close = scan_balanced_parens(l, j, end);
 		if (close === -1) return false;
 		let k = skip_space(text, close + 1, end);
 		if (text.charCodeAt(k) === 58) {
@@ -500,18 +454,6 @@ const is_function_variable = (
 		return text.charCodeAt(k) === 61 && text.charCodeAt(k + 1) === 62;
 	}
 	return false;
-};
-
-/**
- * Whether the `as` at `as_start` renames a module binding rather than asserting
- * a type: it sits in an `import {…}`/`export {…}` specifier list, or follows the
- * `*` of `import * as ns`/`export * as ns`, which no expression can.
- */
-const is_module_rename = (text: string, as_start: number, level: number): boolean => {
-	if ((level & L_KIND_MASK) === L_MODULE) return true;
-	let before = as_start - 1;
-	while (before >= 0 && is_space(text.charCodeAt(before))) before--;
-	return text.charCodeAt(before) === 42;
 };
 
 /**
@@ -561,17 +503,9 @@ const is_annotated_name = (
 const is_alias_name = (text: string, type_end: number, end: number): boolean => {
 	let i = skip_space(text, scan_ident(text, skip_space(text, type_end, end), end), end);
 	while (i < end && text.charCodeAt(i) === 47) {
-		const c2 = text.charCodeAt(i + 1);
-		if (c2 === 47) {
-			i = scan_to_line_end(text, i, end);
-		} else if (c2 === 42) {
-			const close = index_within(text, '*/', i + 2, end);
-			if (close === -1) return false;
-			i = close + 2;
-		} else {
-			return false;
-		}
-		i = skip_space(text, i, end);
+		const comment_end = scan_js_comment(text, i, end);
+		if (comment_end === i) return false;
+		i = skip_space(text, comment_end, end);
 	}
 	const c = i < end ? text.charCodeAt(i) : 0;
 	return c === 61 || c === 60;
@@ -591,9 +525,9 @@ const is_operand_name = (text: string, i: number, end: number): boolean => {
 		(c === 97 && c2 === 115); // as
 	if (!is_infix) return true;
 	if (is_ident(text.charCodeAt(i + 2))) return true;
-	// `type of = 1` declares an `of`
+	// `type of = 1` declares an `of`, and `readonly as: A` an `as`
 	const next = text.charCodeAt(skip_space(text, i + 2, end));
-	return next === 61 || next === 60;
+	return next === 61 || next === 60 || next === 58;
 };
 
 /** Whether a declared name starts at `i`: one with a `=`, a `:`, or an `of` after it. */
@@ -742,60 +676,46 @@ const scan_operator = (text: string, i: number, end: number): number => {
 	}
 };
 
-const F_WINDOW = 0; // a window scan in progress
-const F_TEMPLATE = 1; // a template-literal body scan in progress
-
-// how a completed frame finalizes into the frame beneath it
-const R_ROOT = 0; // top-level window — nothing beneath it
-const R_INTERP = 1; // `${…}` body → close the interpolation, resume its template
-const R_CLASS_GENERIC = 2; // `Foo<…>` in a class-name chain → advance the window
-const R_GENERIC_CALL = 3; // `foo<…>(…)` args → close the generic, advance
-const R_TYPE_ANNO = 4; // `: type` body → close the type, advance to where it ended
-const R_TYPE_BARE = 6; // a type with no container (after `as`, an alias's body) → advance
-const R_TEMPLATE = 5; // a template literal in a window → advance past it
+// what a frame is, which says how it scans and what finishing it does to the one beneath
+const FK_ROOT = 0; // a value window with nothing beneath it
+const FK_INTERP = 1; // the value window of a template's `${…}`
+const FK_TEMPLATE = 2; // a template literal's body
+// from here on, a window in type mode
+const FK_CLASS_GENERIC = 3; // the `<…>` of a class name, whose end was found before the push
+const FK_GENERIC_CALL = 4; // the `<…>` of `foo<…>(…)`, the same
+// from here on, one that finds its own end: it stops before the first token that can't
+// continue the type
+const FK_TYPE_ANNO = 5; // the type after a `:`
+const FK_TYPE_ALIAS = 6; // the type after the `=` of a `type` alias
+const FK_TYPE_AS = 7; // the type after `as` or `satisfies`
 
 /**
  * One suspended scan on the explicit stack. A nested construct pushes a frame
- * rather than recursing on the JS call stack. A window frame carries the full
- * per-window scan state (cursor, previous-token category, contexts); a
- * template frame carries its body-scan cursor. `ret`/`ret_a`/`ret_b` describe
- * how the frame finalizes into the one beneath it when it completes.
+ * rather than recursing on the JS call stack.
+ *
+ * A window is only ever suspended for a child that leaves a value behind it, so no more of
+ * its state is kept than is here: it resumes with `prev` as `P_VALUE` and the rest as new.
  */
 interface TsFrame {
+	/** An `FK_*`. */
 	kind: number;
-	to: number;
-	type_mode: boolean;
-	/** Scan cursor: the window position, or the template body position. */
+	/** The scan cursor, and once the frame is done, where it ended: `to`, or before it. */
 	i: number;
+	to: number;
+	/** Windows: the previous token's `P_*` category. */
 	prev: number;
-	prev_code: number;
-	class_ctx: boolean;
-	as_ctx: boolean;
-	import_ctx: boolean;
-	/** Template only: start of the pending literal chunk. */
-	chunk_start: number;
-	/**
-	 * Self-discovery terminator for the window: the char code that ends it
-	 * (`}` for `${…}` interpolation bodies), or 0 when it has none and runs to
-	 * `to` or finds its end as a `self_type`.
-	 */
+	/** Value windows: `FF_*` contexts pending in this window. */
+	flags: number;
+	/** The window's first entry in `TsMachine.levels`. */
+	level_base: number;
+	/** The char that ends the window where it closes none of its own `{`s, or 0. */
 	term: number;
 	/**
-	 * Open-delimiter depth for `term` windows. Nested constructs push their own
-	 * frames, so this only counts the frame's own unclosed `{`s; the `term`
-	 * char that would bring it to 0 terminates the window (recorded in
-	 * `ret_a`).
+	 * With a `term`, the window's open `{`s and the one before it. For a self-ending
+	 * type, its open `(`/`[`/`{`s. Nested constructs push their own frames, so they
+	 * don't count.
 	 */
 	depth: number;
-	ret: number;
-	ret_a: number;
-	ret_b: number;
-	/**
-	 * Whether a type-mode window finds its own end: it stops before the first
-	 * token that can't continue the type, recorded in `ret_a`. `depth` then
-	 * counts its open `(`/`[`/`{`s.
-	 */
-	self_type: boolean;
 	/** A self-ending type: its open `{`s. With none, a `}` ends the type, whatever `depth` is. */
 	braces: number;
 	/** A self-ending type: its open `<`s outside every bracket. */
@@ -816,15 +736,10 @@ interface TsFrame {
 	 * arrow of the function whose return type this is.
 	 */
 	params: boolean;
-	/** Value windows: `FF_*` contexts pending in this window. */
-	flags: number;
-	/** The window's first entry in `TsMachine.levels`. */
-	level_base: number;
 }
 
 interface TsMachine {
 	l: Lexer;
-	cache: TsScanCache;
 	/**
 	 * The bracket levels open in the value windows on the stack, innermost last:
 	 * each `L_*` kind plus its pending-ternary count. What a `:` means depends on
@@ -843,128 +758,67 @@ interface TsMachine {
 }
 
 const create_ts_frame = (): TsFrame => ({
-	kind: F_WINDOW,
-	to: 0,
-	type_mode: false,
+	kind: FK_ROOT,
 	i: 0,
+	to: 0,
 	prev: P_NONE,
-	prev_code: 0,
-	class_ctx: false,
-	as_ctx: false,
-	import_ctx: false,
-	chunk_start: 0,
+	flags: 0,
+	level_base: 0,
 	term: 0,
 	depth: 0,
-	ret: R_ROOT,
-	ret_a: 0,
-	ret_b: 0,
-	self_type: false,
 	braces: 0,
 	angle: 0,
-	expect: false,
+	expect: true,
 	extended: false,
 	cond: 0,
-	params: false,
-	flags: 0,
-	level_base: 0
+	params: false
 });
 
-/**
- * Pushes a window frame scanning `[from, to)`, reusing the pooled slot at the
- * stack top. `ret`/`ret_a`/`ret_b` are applied when it completes. `term` and
- * `depth` are as on `TsFrame`.
- */
+/** Pushes a frame scanning `[from, to)`, reusing the pooled slot at the stack top. */
+const mac_push = (mac: TsMachine, kind: number, from: number, to: number): TsFrame => {
+	const frame = (mac.stack[mac.sp++] ??= create_ts_frame());
+	frame.kind = kind;
+	frame.i = from;
+	frame.to = to;
+	return frame;
+};
+
+/** Pushes a window frame. `term` is as on `TsFrame`. */
 const mac_push_window = (
 	mac: TsMachine,
+	kind: number,
 	from: number,
 	to: number,
-	type_mode: boolean,
-	ret: number,
-	ret_a: number,
-	ret_b: number,
-	term: number,
-	depth: number
+	term = 0
 ): void => {
-	const { stack, sp } = mac;
-	let f = stack[sp];
-	if (f === undefined) {
-		f = create_ts_frame();
-		stack[sp] = f;
+	const frame = mac_push(mac, kind, from, to);
+	frame.prev = P_NONE;
+	frame.flags = 0;
+	frame.term = term;
+	frame.depth = term === 0 ? 0 : 1;
+	if (kind >= FK_TYPE_ANNO) {
+		frame.braces = 0;
+		frame.angle = 0;
+		frame.expect = true;
+		frame.extended = false;
+		frame.cond = 0;
+		frame.params = false;
 	}
-	f.kind = F_WINDOW;
-	f.to = to;
-	f.type_mode = type_mode;
-	f.i = from;
-	f.prev = P_NONE;
-	f.prev_code = 0;
-	f.class_ctx = false;
-	f.as_ctx = false;
-	f.import_ctx = false;
-	f.term = term;
-	f.depth = depth;
-	f.ret = ret;
-	f.ret_a = ret_a;
-	f.ret_b = ret_b;
-	f.self_type = false;
-	f.flags = 0;
 	// every window gets a level of its own, which its brackets stack on
-	const level = mac.level_sp + 1;
+	frame.level_base = push_level(mac, mac.level_sp, L_BLOCK);
+	mac.level_sp = frame.level_base;
+};
+
+/** Puts a level above the one at `level_sp`, returning its index. */
+const push_level = (mac: TsMachine, level_sp: number, level_kind: number): number => {
+	const level = level_sp + 1;
 	if (level === mac.levels.length) {
 		const next = new Int32Array(level * 2);
 		next.set(mac.levels);
 		mac.levels = next;
 	}
-	mac.levels[level] = L_BLOCK;
-	mac.level_sp = level;
-	f.level_base = level;
-	mac.sp = sp + 1;
-};
-
-/**
- * Pushes a type-mode window from `from`, where a type must start, that finds its
- * own end, which the finalize reads from `ret_a`. `as_ctx` is whether an `as` or
- * `satisfies` is before it, so that a name it starts with is a `type_assertion`.
- */
-const mac_push_type = (
-	mac: TsMachine,
-	from: number,
-	to: number,
-	ret: number,
-	ret_b: number,
-	as_ctx: boolean
-): void => {
-	mac_push_window(mac, from, to, true, ret, to, ret_b, 0, 0);
-	const f = mac.stack[mac.sp - 1]!;
-	f.self_type = true;
-	f.braces = 0;
-	f.angle = 0;
-	f.as_ctx = as_ctx;
-	f.expect = true;
-	f.extended = false;
-	f.cond = 0;
-};
-
-/**
- * Pushes a template-literal frame resuming at the `${…}` found at `from`. The
- * caller emitted the literal's opening events and scanned the leading chunk
- * (which starts at `chunk_start`, past the opening backtick); the frame always
- * finalizes by advancing the window beneath it past the literal.
- */
-const mac_push_template = (mac: TsMachine, from: number, chunk_start: number, to: number): void => {
-	const { stack, sp } = mac;
-	let f = stack[sp];
-	if (f === undefined) {
-		f = create_ts_frame();
-		stack[sp] = f;
-	}
-	f.kind = F_TEMPLATE;
-	f.to = to;
-	f.i = from;
-	f.chunk_start = chunk_start;
-	f.ret = R_TEMPLATE;
-	f.ret_a = 0;
-	f.ret_b = 0;
-	mac.sp = sp + 1;
+	mac.levels[level] = level_kind;
+	return level;
 };
 
 /**
@@ -991,77 +845,61 @@ const scan_ts_template_body = (text: string, from: number, to: number): number =
 };
 
 /**
- * Runs (or resumes) a template-literal frame: scans literal chunks until the
- * closing backtick or a `${…}` interpolation (the opening events were emitted
- * before the push). An interpolation pushes a value-mode window frame and
- * returns `false`; the driver's `R_INTERP` finalize closes the interpolation
- * and resumes this frame past it. Returns `true` once the literal is complete
- * (closed, or extended to the window end when unterminated).
+ * Emits the end of a template literal whose body ended at `i`, returning the position
+ * after it. It's the closing backtick's, or `to` when unterminated.
  */
-const run_ts_template = (mac: TsMachine, frame: TsFrame): boolean => {
-	const l = mac.l;
-	const { text } = l;
-	const to = frame.to;
-	let j = frame.i;
-	const chunk_start = frame.chunk_start;
-	while (j < to) {
-		const c = text.charCodeAt(j);
-		if (c === 92) {
-			j += 2;
-		} else if (c === 96) {
-			l.leaf(T_STRING, chunk_start, j);
-			l.leaf(T_TEMPLATE_PUNCTUATION, j, j + 1);
-			j++;
-			l.close(j); // close the template container
-			frame.i = j;
-			return true;
-		} else if (c === 36 && j + 1 < to && text.charCodeAt(j + 1) === 123) {
-			l.leaf(T_STRING, chunk_start, j);
-			l.open(T_INTERPOLATION, j);
-			l.leaf(T_INTERPOLATION_PUNCTUATION, j, j + 2);
-			mac_push_window(mac, j + 2, to, false, R_INTERP, -1, 0, 125, 1);
-			return false;
-		} else {
-			j++;
-		}
-	}
-	if (j > to) j = to;
-	l.leaf(T_STRING, chunk_start, j);
-	l.close(j);
-	frame.i = j;
-	return true;
+const close_ts_template = (l: Lexer, i: number, to: number): number => {
+	const end = i < to ? i + 1 : to;
+	l.leaf(T_TEMPLATE_PUNCTUATION, i, end);
+	l.close(end);
+	return end;
 };
 
 /**
- * Runs (or resumes) a window frame — the core per-token scan. `frame.type_mode`
- * switches capitalized identifiers to `type_name` (generics, type annotations).
- * Returns `true` when the window completes: fully consumed, or ended early at the
- * position in `frame.ret_a` (its `term`, the stop word, or the end of its type).
+ * Runs a template-literal frame on to its end, or to the next `${…}`, which it pushes a
+ * window for. Returns whether the literal is complete. Each run starts a chunk of
+ * literal text, which for the first is empty: the window emitted what is before the `${`.
+ */
+const run_ts_template = (mac: TsMachine, frame: TsFrame): boolean => {
+	const { l } = mac;
+	const { i, to } = frame;
+	const found = scan_ts_template_body(l.text, i, to);
+	if (found >= 0) {
+		l.leaf(T_STRING, i, found);
+		frame.i = close_ts_template(l, found, to);
+		return true;
+	}
+	const open = ~found;
+	l.leaf(T_STRING, i, open);
+	l.open(T_INTERPOLATION, open);
+	l.leaf(T_INTERPOLATION_PUNCTUATION, open, open + 2);
+	mac_push_window(mac, FK_INTERP, open + 2, to, 125);
+	return false;
+};
+
+/**
+ * Runs (or resumes) a window frame — the core per-token scan.
+ * Returns `true` when the window completes: fully consumed, or ended early at
+ * `frame.i` (its `term`, the stop word, or the end of its type).
  * Returns `false` after pushing a nested frame (a template, generics, or a type),
  * which the driver runs before resuming this frame.
  */
 const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 	const l = mac.l;
-	const cache = mac.cache;
 	const { text } = l;
-	const to = frame.to;
-	const type_mode = frame.type_mode;
-	const self_type = frame.self_type;
-	const level_base = frame.level_base;
-	const term = frame.term;
+	const { kind: frame_kind, to, level_base, term } = frame;
+	const type_mode = frame_kind >= FK_CLASS_GENERIC;
+	const self_type = frame_kind >= FK_TYPE_ANNO;
 	// only the root window stops at the machine's word
-	const stop_word = frame.ret === R_ROOT ? mac.stop_word : '';
+	const stop_word = frame_kind === FK_ROOT ? mac.stop_word : '';
 	const stop_len = stop_word.length;
 	let i = frame.i;
 	let prev = frame.prev;
-	// the previous token's char if it was punctuation, else 0 or `PC_BLOCK_INTRO`
-	let prev_code = frame.prev_code;
-	let class_ctx = frame.class_ctx;
-	let as_ctx = frame.as_ctx;
-	let import_ctx = frame.import_ctx;
-	// whether the current level may hold unmatched `?`s, so that `;` and `,`
-	// only reset the count when there can be one
-	let ternary_seen = true;
+	// the last char of the previous token if it was punctuation or an operator, else 0 or
+	// `PC_BLOCK_INTRO`
+	let prev_code = 0;
+	// what the last keyword makes of this token: `F_CLASS_CTX`, `F_AS`, `F_IMPORT`, or 0
+	let ctx = frame_kind === FK_TYPE_AS && prev === P_NONE ? F_AS : 0;
 	// the machine's level stack, kept in locals and written back before returning
 	let levels = mac.levels;
 	let level_sp = mac.level_sp;
@@ -1072,6 +910,10 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			i++;
 			continue;
 		}
+		const was_ctx = ctx;
+		ctx = 0;
+		// whether a self-ending type is outside every bracket and `<`, where it can end
+		const at_top = self_type && frame.depth === 0 && frame.angle === 0;
 
 		// identifiers (including `#private`)
 		if (is_ident_start(c) || (c === 35 && i + 1 < to && is_ident_start(text.charCodeAt(i + 1)))) {
@@ -1084,68 +926,55 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				prev !== P_DOT &&
 				text.startsWith(stop_word, start)
 			) {
-				frame.ret_a = start;
-				mac.level_sp = level_sp;
+				frame.i = start;
 				return true;
 			}
-			if (self_type && frame.depth === 0 && frame.angle === 0) {
+			// a member's name or a private one is no word
+			const word = prev === P_DOT || c === 35 ? 0 : WORD_INDEX.find(text, start, ident_end);
+			if (at_top) {
 				// a name where the type is complete starts something else, unless it is
 				// a word on the same line that continues a type (`extends`, `is`)
-				const flags = prev === P_DOT ? 0 : WORD_INDEX.find(text, start, ident_end);
 				const type_op = frame.expect
-					? (flags & (F_TYPE_OP | F_TYPE_PREFIX)) !== 0
-					: (flags & F_TYPE_OP) !== 0 && !starts_line(text, start);
-				if (frame.expect ? as_ctx && (flags & F_NO_TYPE) !== 0 : !type_op) {
-					frame.ret_a = start;
-					mac.level_sp = level_sp;
+					? (word & (F_TYPE_OP | F_TYPE_PREFIX)) !== 0
+					: (word & F_TYPE_OP) !== 0 && !starts_line(text, start);
+				if (frame.expect ? was_ctx === F_AS && (word & F_NO_TYPE) !== 0 : !type_op) {
+					frame.i = start;
 					return true;
 				}
 				frame.expect = type_op;
 				if (type_op && text.startsWith('extends', start)) frame.extended = true;
 			}
-			const was_class_ctx = class_ctx;
-			const was_as_ctx = as_ctx;
-			const was_import_ctx = import_ctx;
-			const was_dot = prev === P_DOT;
-			const has_operand = prev === P_VALUE;
-			const before_code = prev_code;
-			class_ctx = as_ctx = import_ctx = false;
-			prev = P_VALUE;
-			prev_code = 0;
-			i = ident_end;
-			// `import a, {…}`: a default binding before a specifier list
-			if (was_import_ctx && !was_dot && text.charCodeAt(skip_space(text, ident_end, to)) === 44) {
-				import_ctx = true;
-			}
-
-			const word = c === 35 ? 0 : WORD_INDEX.find(text, start, ident_end);
-			let kind = was_dot ? 0 : word & KIND_MASK;
+			let kind = word & KIND_MASK;
 			if (
 				self_type &&
 				kind !== 0 &&
 				(word & F_STATEMENT) !== 0 &&
-				is_statement_in_type(text, start, ident_end, to, before_code)
+				is_statement_in_type(text, start, ident_end, to, prev_code)
 			) {
-				frame.ret_a = start;
-				mac.level_sp = level_sp;
+				frame.i = start;
 				return true;
 			}
+			// what comes next decides most of what follows
+			const next = skip_space(text, ident_end, to);
+			const n = text.charCodeAt(next);
+			const has_operand = prev === P_VALUE;
+			const before_code = prev_code;
+			// `import a, {…}`: a default binding before a specifier list
+			if (n === 44) ctx = was_ctx & F_IMPORT;
+			prev = P_VALUE;
+			prev_code = 0;
+			i = ident_end;
+
 			if (kind !== 0) {
 				// before a `:` or a `?:`, any word can be the name of a property, a parameter, or a
 				// tuple element, and is no keyword there
-				let colon = ident_end;
-				let colon_c = text.charCodeAt(colon);
-				if (is_space(colon_c)) {
-					colon_c = text.charCodeAt(++colon);
-					if (is_space(colon_c)) colon_c = text.charCodeAt((colon = skip_space(text, colon, to)));
-				}
-				if (colon_c === 63) colon_c = text.charCodeAt(++colon);
-				if (colon_c === 58 && colon < to) {
+				const colon = n === 63 ? next + 1 : next;
+				if (colon < to && text.charCodeAt(colon) === 58) {
 					if (type_mode) {
 						// `null` in `A extends B ? null : C` is a type, and so is the `const` of
 						// `a ? b as const : c`
 						if (
-							!was_as_ctx &&
+							was_ctx !== F_AS &&
 							((word & F_TYPE_ALONE) === 0 ||
 								before_code === 123 ||
 								before_code === 44 ||
@@ -1168,7 +997,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				}
 			}
 
-			if (was_class_ctx && kind === 0 && c !== 35) {
+			if (was_ctx === F_CLASS_CTX && kind === 0 && c !== 35) {
 				// class-name chain: `Foo`, `a.b.Foo`, optionally with generics
 				l.leaf(T_CLASS_NAME, start, ident_end);
 				while (i + 1 < to && text.charCodeAt(i) === 46 && is_ident_start(text.charCodeAt(i + 1))) {
@@ -1179,33 +1008,17 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				}
 				const angle_start = skip_space(text, i, to);
 				if (text.charCodeAt(angle_start) === 60) {
-					const angle_end = scan_balanced_angle(text, angle_start, to, cache);
+					const angle_end = scan_balanced_angle(l, angle_start, to);
 					if (angle_end !== -1) {
-						frame.i = i;
-						frame.prev = prev;
-						frame.prev_code = prev_code;
-						frame.class_ctx = class_ctx;
-						frame.as_ctx = as_ctx;
-						frame.import_ctx = import_ctx;
 						mac.level_sp = level_sp;
-						mac_push_window(
-							mac,
-							angle_start,
-							angle_end + 1,
-							true,
-							R_CLASS_GENERIC,
-							angle_end + 1,
-							0,
-							0,
-							0
-						);
+						mac_push_window(mac, FK_CLASS_GENERIC, angle_start, angle_end + 1);
 						return false;
 					}
 				}
 				continue;
 			}
 
-			if (was_as_ctx && kind === 0 && c !== 35) {
+			if (was_ctx === F_AS && kind === 0 && c !== 35) {
 				// `x as Foo`, but `as unknown` and `as string` keep their builtin type
 				const builtin = (word & (F_BUILTIN | F_TYPE_BUILTIN)) !== 0;
 				l.leaf(
@@ -1219,18 +1032,16 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			// keyword classification (with contextual lookaheads)
 			if (kind !== 0) {
 				let keyword_id = 0;
+				let asserts = false; // an `as` or `satisfies` before a type
 				switch (kind) {
 					case K_KEYWORD:
+					case K_KEYOF:
 						keyword_id = T_KEYWORD;
 						break;
 					case K_SPECIAL:
 						keyword_id = T_SPECIAL_KEYWORD;
 						break;
-					case K_TS:
-						keyword_id = T_KEYWORD;
-						break;
 					case K_ASYNC: {
-						const n = text.charCodeAt(skip_space(text, ident_end, to));
 						if (n === 40 || n === 42 || n === 35 || is_ident_start(n) || Number.isNaN(n)) {
 							keyword_id = T_KEYWORD;
 						} else if (n === 60) {
@@ -1244,27 +1055,23 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					}
 					case K_GET_SET: {
-						const next = skip_space(text, ident_end, to);
-						const n = text.charCodeAt(next);
 						if (n === 35 || n === 91 || Number.isNaN(n) || is_operand_name(text, next, to)) {
 							keyword_id = T_KEYWORD;
 						}
 						break;
 					}
 					case K_ASSERT: {
-						if (text.charCodeAt(skip_space(text, ident_end, to)) === 123) {
+						if (n === 123) {
 							keyword_id = T_KEYWORD;
 						}
 						break;
 					}
 					case K_TYPE_WORD: {
-						const next = skip_space(text, ident_end, to);
-						const n = text.charCodeAt(next);
 						// `import type {…}` / `export type * from …` — a type-only
 						// import/export modifier, not a type-alias declaration
-						if (was_import_ctx && (n === 123 || n === 42)) {
+						if (was_ctx === F_IMPORT && (n === 123 || n === 42)) {
 							l.leaf(T_IMPORT_TYPE_KEYWORD, start, ident_end);
-							import_ctx = true;
+							ctx = F_IMPORT;
 							continue;
 						}
 						if (n === 123 || n === 42 || is_operand_name(text, next, to)) {
@@ -1276,8 +1083,6 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					}
 					case K_TS_COND: {
-						const next = skip_space(text, ident_end, to);
-						const n = text.charCodeAt(next);
 						if (
 							n === 123 ||
 							n === 34 || // `declare module 'a' {}`
@@ -1291,33 +1096,34 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 					}
 					case K_INFIX:
 					case K_AS: {
-						const next = skip_space(text, ident_end, to);
 						const first = text.charCodeAt(start);
+						// an `as` in a specifier list, or after the `*` of `import * as ns`, which no
+						// expression can have, names a module binding
+						const names_binding =
+							before_code === 42 || (levels[level_sp]! & L_KIND_MASK) === L_MODULE;
+						const is_rename = kind === K_AS && names_binding;
 						// the `}` of a pattern or an object is an operand too, though never an `is`'s,
 						// and so is the `*` or `default` of a module rename. A line break before any
 						// but an `of` ends the statement, unless it's a rename's
 						const operand =
 							((has_operand || (before_code === 125 && first !== 105)) &&
 								(first === 111 || !starts_line(text, start))) ||
-							(kind === K_AS && is_module_rename(text, start, levels[level_sp]!));
-						const n = text.charCodeAt(next);
+							is_rename;
 						// a type can start with these, but not after an `as` with no operand, which is a
 						// variable: `as[0]`, `as < b`, `as - b`
 						const is_variable =
 							!operand && !type_mode && (word & F_AS) !== 0 && (n === 91 || n === 60 || n === 45);
 						if (!is_variable && !is_infix_word_name(text, next, operand)) {
 							keyword_id = kind === K_AS ? T_SPECIAL_KEYWORD : T_KEYWORD;
+							asserts = (word & F_AS) !== 0 && !names_binding;
 						}
 						break;
 					}
 					case K_FROM: {
-						const n = text.charCodeAt(skip_space(text, ident_end, to));
 						if (n === 34 || n === 39 || Number.isNaN(n)) keyword_id = T_SPECIAL_KEYWORD;
 						break;
 					}
 					case K_MODIFIER: {
-						const next = skip_space(text, ident_end, to);
-						const n = text.charCodeAt(next);
 						const level_kind = levels[level_sp]! & L_KIND_MASK;
 						if (
 							n === 91
@@ -1328,6 +1134,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 											n === 39 ||
 											n === 42 ||
 											(n === 123 && type_mode) || // `readonly {a: b}[]`
+											// `readonly (A | B)[]`, where `readonly(): A` is a method
+											(n === 40 && type_mode && next > ident_end) ||
 											is_digit(n) || // `readonly 1: a`
 											Number.isNaN(n) ||
 											is_operand_name(text, next, to))
@@ -1337,7 +1145,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						break;
 					}
 					case K_USING:
-						if (is_using_name(text, skip_space(text, ident_end, to), to)) keyword_id = T_KEYWORD;
+						if (is_using_name(text, next, to)) keyword_id = T_KEYWORD;
 						break;
 					case K_BOOLEAN:
 						l.leaf(T_BOOLEAN, start, ident_end);
@@ -1349,29 +1157,22 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				if (keyword_id !== 0) {
 					l.leaf(keyword_id, start, ident_end);
 					if ((word & F_CTX) !== 0) {
-						if ((word & F_CLASS_CTX) !== 0) class_ctx = true;
-						// `as` renames in a specifier list or after `* as`, never asserts
-						if ((word & F_AS) !== 0 && !is_module_rename(text, start, levels[level_sp]!)) {
+						ctx = word & (F_CLASS_CTX | F_IMPORT);
+						if (asserts) {
 							if (type_mode) {
-								as_ctx = true; // the `as` of a mapped type
+								ctx = F_AS; // the `as` of a mapped type
 							} else {
-								frame.i = i;
-								frame.class_ctx = false;
-								frame.as_ctx = false;
-								frame.import_ctx = false;
 								mac.level_sp = level_sp;
-								mac_push_type(mac, ident_end, to, R_TYPE_BARE, 0, true);
+								mac_push_window(mac, FK_TYPE_AS, ident_end, to);
 								return false;
 							}
 						}
-						if ((word & F_IMPORT) !== 0) import_ctx = true;
 						if ((word & F_BLOCK_INTRO) !== 0) prev_code = PC_BLOCK_INTRO;
 						if (
 							(word & F_CASE) !== 0 &&
 							// `export default a` and `export {default}` end no `case` list
 							(text.charCodeAt(start) === 99 ||
-								((levels[level_sp]! & L_KIND_MASK) === L_BLOCK &&
-									text.charCodeAt(skip_space(text, ident_end, to)) === 58))
+								((levels[level_sp]! & L_KIND_MASK) === L_BLOCK && n === 58))
 						) {
 							frame.flags |= FF_CASE;
 						}
@@ -1382,19 +1183,12 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				}
 			}
 
-			// one shared lookahead past the identifier — the classification checks
-			// below (function-variable, generic call, plain call) all probe the
-			// same next-significant position
-			const after_ident = skip_space(text, ident_end, to);
-			const after_c = text.charCodeAt(after_ident);
-
 			// function-valued variables: `f = () => …`, `f: async x => …`, but not the `b` of
 			// `a ? b : (c) => d`
 			if (
 				!type_mode &&
-				c !== 35 &&
-				!(after_c === 58 && levels[level_sp]! >= L_TERNARY) &&
-				is_function_variable(text, after_ident, to, cache)
+				!(n === 58 && levels[level_sp]! >= L_TERNARY) &&
+				is_function_variable(l, next, to)
 			) {
 				l.leaf(T_FUNCTION_VARIABLE, start, ident_end);
 				continue;
@@ -1407,7 +1201,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 				let all_caps = ident_end - start > 1;
 				for (let k = start + 1; k < ident_end; k++) {
 					const cc = text.charCodeAt(k);
-					// `x` only after a digit (hex-ish constants like `A0x`)
+					// `x` only after a digit, as in `MASK_0xFF`
 					if (
 						!is_upper(cc) &&
 						cc !== 95 &&
@@ -1429,55 +1223,34 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 
 			// generic call: `foo<T>(…)`
-			if (after_c === 60 && text.charCodeAt(after_ident + 1) !== 61) {
-				const angle_end = scan_balanced_angle(text, after_ident, to, cache);
+			if (n === 60 && text.charCodeAt(next + 1) !== 61) {
+				const angle_end = scan_balanced_angle(l, next, to);
 				if (angle_end !== -1 && text.charCodeAt(skip_space(text, angle_end + 1, to)) === 40) {
 					l.open(T_GENERIC_FUNCTION, start);
 					l.leaf(T_FUNCTION, start, ident_end);
-					l.open(T_GENERIC, after_ident);
-					frame.i = i;
-					frame.prev = prev;
-					frame.prev_code = prev_code;
-					frame.class_ctx = class_ctx;
-					frame.as_ctx = as_ctx;
-					frame.import_ctx = import_ctx;
+					l.open(T_GENERIC, next);
 					mac.level_sp = level_sp;
-					mac_push_window(
-						mac,
-						after_ident,
-						angle_end + 1,
-						true,
-						R_GENERIC_CALL,
-						angle_end + 1,
-						0,
-						0,
-						0
-					);
+					mac_push_window(mac, FK_GENERIC_CALL, next, angle_end + 1);
 					return false;
 				}
 			}
 
 			// call: `foo(…)`, `foo?.(…)`, `foo!(…)` (also `#private(…)`)
 			if (
-				after_c === 40 ||
-				(after_c === 63 &&
-					text.charCodeAt(after_ident + 1) === 46 &&
-					text.charCodeAt(after_ident + 2) === 40 &&
-					after_ident + 2 < to) ||
-				(after_c === 33 &&
-					after_ident === ident_end &&
-					after_ident + 1 < to &&
-					text.charCodeAt(after_ident + 1) === 40)
+				n === 40 ||
+				(n === 63 &&
+					text.charCodeAt(next + 1) === 46 &&
+					text.charCodeAt(next + 2) === 40 &&
+					next + 2 < to) ||
+				(n === 33 && next === ident_end && next + 1 < to && text.charCodeAt(next + 1) === 40)
 			) {
 				l.leaf(T_FUNCTION, start, ident_end);
 				continue;
 			}
 
 			if (
-				kind === 0 &&
-				!was_dot &&
-				((word & F_BUILTIN) !== 0 ||
-					((word & F_TYPE_BUILTIN) !== 0 && type_mode && after_c !== 58 && after_c !== 63))
+				(word & F_BUILTIN) !== 0 ||
+				((word & F_TYPE_BUILTIN) !== 0 && type_mode && n !== 58 && n !== 63)
 			) {
 				l.leaf(T_BUILTIN, start, ident_end);
 				continue;
@@ -1489,29 +1262,20 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 
 		// `/` — comment, regex literal, or division
 		if (c === 47) {
-			const c2 = i + 1 < to ? text.charCodeAt(i + 1) : 0;
-			if (c2 === 47) {
-				const line_end = scan_to_line_end(text, i, to);
-				l.leaf(T_COMMENT, i, line_end);
-				i = line_end;
-				continue; // comments are transparent — contexts survive
-			}
-			if (c2 === 42) {
-				const close = index_within(text, '*/', i + 2, to);
-				const comment_end = close === -1 ? to : close + 2;
+			const comment_end = scan_js_comment(text, i, to);
+			if (comment_end > i) {
 				l.leaf(T_COMMENT, i, comment_end);
 				i = comment_end;
+				ctx = was_ctx; // comments are transparent
 				continue;
 			}
-			class_ctx = as_ctx = import_ctx = false;
-			if (self_type && frame.depth === 0 && frame.angle === 0) {
-				frame.ret_a = i;
-				mac.level_sp = level_sp;
+			if (at_top) {
+				frame.i = i;
 				return true;
 			}
-			if (prev !== P_VALUE && prev !== P_DOT) {
+			if (prev === P_NONE) {
 				// regex literal position
-				const body_end = scan_regex_body(text, i, to, cache);
+				const body_end = scan_regex_body(l, i, to);
 				if (body_end !== -1) {
 					let flags_end = body_end + 1;
 					while (flags_end < to) {
@@ -1541,15 +1305,14 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 
 		// strings
 		if (c === 34 || c === 39) {
-			if (self_type && frame.depth === 0 && frame.angle === 0) {
+			if (at_top) {
 				if (!frame.expect) {
-					frame.ret_a = i;
-					mac.level_sp = level_sp;
+					frame.i = i;
 					return true;
 				}
 				frame.expect = false;
 			}
-			const str_end = scan_ts_string(text, i, to, c);
+			const str_end = skip_quoted(text, i, to, c);
 			// `{"key": …}` / `, "key": …` — a string property key
 			let is_property = false;
 			if (!type_mode && (prev_code === 123 || prev_code === 44)) {
@@ -1560,57 +1323,39 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			i = str_end;
 			prev = P_VALUE;
 			prev_code = 0;
-			class_ctx = as_ctx = import_ctx = false;
 			continue;
 		}
 
-		// template literals — interpolation-free literals (the common case)
-		// complete inline; only one containing `${…}` pushes a template frame,
-		// whose resume state is supplied by the R_TEMPLATE finalize (it advances
-		// past the whole literal), so only the level stack needs writing back
+		// template literals — one without a `${…}`, the common case, needs no frame
 		if (c === 96) {
-			if (self_type && frame.depth === 0 && frame.angle === 0) {
+			if (at_top) {
 				if (!frame.expect) {
-					frame.ret_a = i;
-					mac.level_sp = level_sp;
+					frame.i = i;
 					return true;
 				}
 				frame.expect = false;
 			}
-			const r = scan_ts_template_body(text, i + 1, to);
-			if (r < 0) {
-				l.open(T_TEMPLATE_STRING, i);
-				l.leaf(T_TEMPLATE_PUNCTUATION, i, i + 1);
-				mac.level_sp = level_sp;
-				mac_push_template(mac, ~r, i + 1, to);
-				return false;
-			}
 			l.open(T_TEMPLATE_STRING, i);
 			l.leaf(T_TEMPLATE_PUNCTUATION, i, i + 1);
-			if (r < to) {
-				// closed at the backtick `r`
-				l.leaf(T_STRING, i + 1, r);
-				l.leaf(T_TEMPLATE_PUNCTUATION, r, r + 1);
-				l.close(r + 1);
-				i = r + 1;
-			} else {
-				// unterminated — extends to the window end
-				l.leaf(T_STRING, i + 1, to);
-				l.close(to);
-				i = to;
+			const found = scan_ts_template_body(text, i + 1, to);
+			const chunk_end = found < 0 ? ~found : found;
+			l.leaf(T_STRING, i + 1, chunk_end);
+			if (found < 0) {
+				mac.level_sp = level_sp;
+				mac_push(mac, FK_TEMPLATE, chunk_end, to);
+				return false;
 			}
+			i = close_ts_template(l, chunk_end, to);
 			prev = P_VALUE;
 			prev_code = 0;
-			class_ctx = as_ctx = import_ctx = false;
 			continue;
 		}
 
 		// numbers (also `.5` — the scan handles a leading `.` before digits)
 		if (is_digit(c) || (c === 46 && i + 1 < to && is_digit(text.charCodeAt(i + 1)))) {
-			if (self_type && frame.depth === 0 && frame.angle === 0) {
+			if (at_top) {
 				if (!frame.expect) {
-					frame.ret_a = i;
-					mac.level_sp = level_sp;
+					frame.i = i;
 					return true;
 				}
 				frame.expect = false;
@@ -1622,14 +1367,12 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			i = num_end;
 			prev = P_VALUE;
 			prev_code = 0;
-			class_ctx = as_ctx = import_ctx = false;
 			continue;
 		}
 
 		// `.` — member access or spread
 		if (c === 46) {
-			class_ctx = as_ctx = import_ctx = false;
-			if (self_type && frame.depth === 0 && frame.angle === 0) frame.expect = true;
+			if (at_top) frame.expect = true;
 			if (i + 2 < to && text.charCodeAt(i + 1) === 46 && text.charCodeAt(i + 2) === 46) {
 				l.leaf(T_OPERATOR, i, i + 3);
 				i += 3;
@@ -1654,13 +1397,11 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			i = name_end;
 			prev = P_NONE;
 			prev_code = 0;
-			class_ctx = as_ctx = import_ctx = false;
 			continue;
 		}
 
 		// `:` — type annotation, or a plain operator (ternary, property, case, label)
 		if (c === 58) {
-			class_ctx = as_ctx = import_ctx = false;
 			let next_code = 0;
 			if (!type_mode) {
 				const level = levels[level_sp]!;
@@ -1725,22 +1466,15 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 								continue;
 							}
 						}
-						frame.i = i;
-						frame.prev = prev;
-						frame.prev_code = prev_code;
-						frame.class_ctx = false;
-						frame.as_ctx = false;
-						frame.import_ctx = false;
 						mac.level_sp = level_sp;
-						mac_push_type(mac, type_start, to, R_TYPE_ANNO, type_start, false);
+						mac_push_window(mac, FK_TYPE_ANNO, type_start, to);
 						return false;
 					}
 				}
-			} else if (self_type && frame.depth === 0 && frame.angle === 0) {
+			} else if (at_top) {
 				// the `:` of a conditional type, or the end of the type
 				if (frame.cond === 0) {
-					frame.ret_a = i;
-					mac.level_sp = level_sp;
+					frame.i = i;
 					return true;
 				}
 				frame.cond--;
@@ -1764,12 +1498,11 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			c === 59 ||
 			c === 44
 		) {
-			// self-discovery: a `}` at depth 0 ends the window (the `R_INTERP` finalize
+			// self-discovery: a `}` at depth 0 ends the window (the driver
 			// or the `lex_to_brace` host emits it); nested braces keep the depth counter
 			// honest — braces inside strings/comments/regexes/child frames never reach here
 			if (c === term && --frame.depth === 0) {
-				frame.ret_a = i;
-				mac.level_sp = level_sp;
+				frame.i = i;
 				return true;
 			}
 			if (c === 123 && term !== 0) frame.depth++;
@@ -1781,7 +1514,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 					if (c === 123) {
 						if ((frame.flags & FF_CLASS_BODY) !== 0) {
 							level_kind = L_CLASS;
-						} else if (import_ctx) {
+						} else if (was_ctx === F_IMPORT) {
 							level_kind = L_MODULE;
 						} else if (
 							prev === P_NONE &&
@@ -1796,64 +1529,43 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						}
 						frame.flags = 0;
 					}
-					level_sp++;
-					if (level_sp === levels.length) {
-						const next = new Int32Array(level_sp * 2);
-						next.set(levels);
-						mac.levels = levels = next;
-					}
-					levels[level_sp] = level_kind;
+					level_sp = push_level(mac, level_sp, level_kind);
+					levels = mac.levels;
 				} else if (c === 59 || c === 44) {
 					// a statement or list item ends: its unmatched `?`s don't carry
-					if (ternary_seen) {
-						levels[level_sp]! &= L_KIND_MASK;
-						ternary_seen = false;
-					}
+					levels[level_sp]! &= L_KIND_MASK;
 					if (c === 59) frame.flags = 0;
 				} else if (level_sp > level_base) {
 					level_sp--;
-					ternary_seen = true;
 				}
 			} else if (self_type) {
-				const top = frame.depth === 0;
 				if (c === 123 || c === 40 || c === 91) {
 					// `import('a')`: the context is still set right after the word
-					const is_import = c === 40 && import_ctx;
+					const is_import = c === 40 && was_ctx === F_IMPORT;
 					// any other `{` or `(` where the type is complete is a body or a call, and a
 					// `[` on a new line starts a statement
-					if (
-						top &&
-						frame.angle === 0 &&
-						!frame.expect &&
-						!is_import &&
-						(c !== 91 || starts_line(text, i))
-					) {
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+					if (at_top && !frame.expect && !is_import && (c !== 91 || starts_line(text, i))) {
+						frame.i = i;
 						return true;
 					}
-					if (top && c === 40) {
-						let before = i - 1;
-						while (before >= 0 && is_space(text.charCodeAt(before))) before--;
-						const b = text.charCodeAt(before);
+					if (frame.depth === 0 && c === 40) {
 						// a `(…)` after `|` or `&` is a grouped type, not a parameter list, and neither
 						// is an import's
-						frame.params = !is_import && b !== 124 && b !== 38 && can_open_params(text, i, to);
+						frame.params =
+							!is_import && prev_code !== 124 && prev_code !== 38 && can_open_params(text, i, to);
 					}
 					frame.depth++;
 					if (c === 123) frame.braces++;
 				} else if (c === 59 || c === 44) {
 					// `;` also ends a type left open at a `<`
-					if (top && (c === 59 || frame.angle === 0)) {
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+					if (at_top || (c === 59 && frame.depth === 0)) {
+						frame.i = i;
 						return true;
 					}
 				} else {
 					// half-typed, as in `{a as [B}`, a `}` can close more than the type opened
-					if (top || (c === 125 && --frame.braces < 0)) {
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+					if (frame.depth === 0 || (c === 125 && --frame.braces < 0)) {
+						frame.i = i;
 						return true;
 					}
 					if (--frame.depth === 0 && frame.angle === 0) frame.expect = false;
@@ -1864,8 +1576,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			prev_code = c;
 			i++;
 			// `import a, {…}`: the default binding's comma keeps the import context
-			import_ctx = c === 44 && import_ctx;
-			class_ctx = as_ctx = false;
+			if (c === 44) ctx = was_ctx & F_IMPORT;
 			continue;
 		}
 
@@ -1886,7 +1597,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			c === 126
 		) {
 			let op_len = scan_operator(text, i, to);
-			let next_code = 0;
+			let next_code = text.charCodeAt(i + op_len - 1);
 			if (!type_mode) {
 				if (c === 63) {
 					// a ternary's `?` waits for its `:` — not `a?: T`, `(a?)`, `a?.b`, `a ?? b`, or
@@ -1900,7 +1611,6 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 							!((n === 40 || n === 60) && (levels[level_sp]! & L_KIND_MASK) === L_CLASS)
 						) {
 							levels[level_sp]! += L_TERNARY;
-							ternary_seen = true;
 						}
 					}
 				} else if (c === 61) {
@@ -1910,35 +1620,25 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						// `type A = …` — the alias's type
 						frame.flags &= ~FF_ALIAS;
 						l.leaf(T_OPERATOR, i, i + 1);
-						frame.i = i;
-						frame.prev = prev;
-						frame.prev_code = prev_code;
-						frame.class_ctx = false;
-						frame.as_ctx = false;
-						frame.import_ctx = false;
 						mac.level_sp = level_sp;
-						mac_push_type(mac, i + 1, to, R_TYPE_BARE, 0, false);
+						mac_push_window(mac, FK_TYPE_ALIAS, i + 1, to);
 						return false;
 					}
 				}
-			} else if (self_type) {
-				if (c === 60) next_code = 60; // for `is_statement_in_type`
 			}
 			if (self_type && frame.depth === 0) {
 				// the `>=` of `let a: B<C>= d` is a closer and then the `=`
 				if (c === 62 && frame.angle > 0 && text.charCodeAt(i + op_len - 1) === 61) op_len--;
 				if (c === 60 && op_len === 1) {
 					if (frame.angle === 0 && !frame.expect && !can_open_type_args(text, i)) {
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+						frame.i = i;
 						return true;
 					}
 					frame.angle++;
 				} else if (c === 62 && text.charCodeAt(i + op_len - 1) === 62) {
 					// `>`, `>>`, `>>>` close that many
 					if (frame.angle < op_len) {
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+						frame.i = i;
 						return true;
 					}
 					// `expect` stays as it was at the `<`: false after type arguments, and true
@@ -1957,8 +1657,7 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 						frame.expect = true;
 					} else if (!(frame.expect && c === 45 && op_len === 1)) {
 						// anything but a negative literal's `-` is not part of a type
-						frame.ret_a = i;
-						mac.level_sp = level_sp;
+						frame.i = i;
 						return true;
 					}
 				}
@@ -1978,7 +1677,6 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 			}
 			i += op_len;
 			prev_code = next_code;
-			class_ctx = as_ctx = import_ctx = false;
 			continue;
 		}
 
@@ -1986,9 +1684,8 @@ const run_ts_window = (mac: TsMachine, frame: TsFrame): boolean => {
 		i++;
 		prev = P_NONE;
 		prev_code = 0;
-		class_ctx = as_ctx = import_ctx = false;
 	}
-	mac.level_sp = level_sp;
+	frame.i = to;
 	return true;
 };
 
@@ -2022,13 +1719,14 @@ const starts_in_doc_comment = (lines: ReadonlyArray<string>): boolean => {
  * closing `/`, or -1 when this isn't a regex literal. Handles character
  * classes and escapes; regex literals never span lines.
  *
- * A scan that fails has read the rest of the line, so `cache` keeps a later one on
+ * A scan that fails has read the rest of the line, so the `Lexer` keeps a later one on
  * that line from reading it again. Where the later one meets a `[` or `]`, both are
  * inside a class or both outside one, so it fails too.
  */
-const scan_regex_body = (text: string, i: number, to: number, cache: TsScanCache): number => {
-	const failed_line = i < cache.regex_line_end;
-	if (failed_line && i < cache.regex_dead_end) return -1;
+const scan_regex_body = (l: Lexer, i: number, to: number): number => {
+	const { text } = l;
+	const failed_line = i < l.regex_line_end;
+	if (failed_line && i < l.regex_dead_end) return -1;
 	let bracket = -1; // the first
 	let j = i + 1;
 	let in_class = false;
@@ -2062,83 +1760,48 @@ const scan_regex_body = (text: string, i: number, to: number, cache: TsScanCache
 			j++;
 		}
 	}
-	if (!failed_line) cache.regex_line_end = j;
-	cache.regex_dead_end = bracket === -1 ? j : bracket;
+	if (!failed_line) l.regex_line_end = j;
+	l.regex_dead_end = bracket === -1 ? j : bracket;
 	return -1;
 };
 
 /**
  * Drives the explicit frame stack to completion: runs the top frame, and when
- * it finishes, pops it and finalizes it into the frame beneath — emitting the
- * container's closing events and advancing that frame past the consumed region.
+ * it finishes, pops it, emits what closes it, and moves the frame beneath past it.
  * A frame that pushes a child returns `false`, so the child runs next and this
  * frame resumes only once the child (and its own descendants) have completed.
+ * Returns where the root window ended.
  */
-const run_ts = (mac: TsMachine): void => {
-	const l = mac.l;
-	while (mac.sp > 0) {
-		const frame = mac.stack[mac.sp - 1]!;
-		const done = frame.kind === F_WINDOW ? run_ts_window(mac, frame) : run_ts_template(mac, frame);
+const run_ts = (mac: TsMachine): number => {
+	const { l, stack } = mac;
+	for (;;) {
+		const frame = stack[mac.sp - 1]!;
+		const { kind } = frame;
+		const done = kind === FK_TEMPLATE ? run_ts_template(mac, frame) : run_ts_window(mac, frame);
 		if (!done) continue; // a child frame was pushed — run it before resuming
-		mac.sp -= 1;
-		if (frame.kind === F_WINDOW) mac.level_sp = frame.level_base - 1;
-		const ret = frame.ret;
-		if (ret === R_ROOT) continue;
-		const parent = mac.stack[mac.sp - 1]!;
-		switch (ret) {
-			case R_INTERP: {
-				// the discovered `}` position, or -1 when the interpolation ran
-				// unterminated to the window end (which is the template's end)
-				const close = frame.ret_a;
-				if (close === -1) {
-					const template_end = frame.to;
-					l.close(template_end);
-					parent.i = template_end;
-					parent.chunk_start = template_end;
-				} else {
-					l.leaf(T_INTERPOLATION_PUNCTUATION, close, close + 1);
-					l.close(close + 1);
-					parent.i = close + 1;
-					parent.chunk_start = close + 1;
-				}
-				break;
+		let end = frame.i;
+		mac.sp--;
+		if (kind !== FK_TEMPLATE) mac.level_sp = frame.level_base - 1;
+		if (kind === FK_ROOT) return end;
+		if (kind === FK_INTERP) {
+			if (end < frame.to) {
+				l.leaf(T_INTERPOLATION_PUNCTUATION, end, end + 1);
+				end++;
 			}
-			case R_CLASS_GENERIC:
-				parent.i = frame.ret_a;
-				break;
-			case R_GENERIC_CALL:
-				l.close(frame.ret_a); // close T_GENERIC
-				l.close(frame.ret_a); // close T_GENERIC_FUNCTION
-				parent.i = frame.ret_a;
-				break;
-			case R_TYPE_ANNO: {
-				// the type's text, trimmed, but never to before its last token: a
-				// comment can itself end in whitespace
-				const type_end = frame.ret_a < frame.to ? frame.ret_a : frame.to;
-				const trimmed = trim_space_end(l.text, frame.ret_b, type_end);
-				const last_end = l.events[l.events_len - 1]!;
-				const content_end = last_end > trimmed ? last_end : trimmed;
-				l.close(content_end); // close T_TYPE
-				l.close(content_end); // close T_TYPE_ANNOTATION
-				parent.i = type_end;
-				parent.prev = P_VALUE;
-				parent.prev_code = 0;
-				break;
-			}
-			case R_TYPE_BARE:
-				parent.i = frame.ret_a < frame.to ? frame.ret_a : frame.to;
-				parent.prev = P_VALUE;
-				parent.prev_code = 0;
-				break;
-			case R_TEMPLATE:
-				parent.i = frame.i;
-				parent.prev = P_VALUE;
-				parent.prev_code = 0;
-				parent.class_ctx = false;
-				parent.as_ctx = false;
-				parent.import_ctx = false;
-				break;
+			l.close(end);
+		} else if (kind === FK_GENERIC_CALL) {
+			l.close(end); // T_GENERIC
+			l.close(end); // T_GENERIC_FUNCTION
+		} else if (kind === FK_TYPE_ANNO) {
+			// the type's text, trimmed, but never to before its last token: a
+			// comment can itself end in whitespace
+			const type_end = trim_space_end(l.text, l.events[l.events_len - 1]!, end);
+			l.close(type_end); // T_TYPE
+			l.close(type_end); // T_TYPE_ANNOTATION
 		}
+		const parent = stack[mac.sp - 1]!;
+		parent.i = end;
+		parent.prev = P_VALUE;
 	}
 };
 
@@ -2163,7 +1826,6 @@ const ts_machines: Array<TsMachine> = [];
 const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): number => {
 	const mac = ts_machines.pop() ?? {
 		l,
-		cache: create_ts_scan_cache(),
 		levels: new Int32Array(64),
 		level_sp: -1,
 		stop_word: '',
@@ -2174,34 +1836,30 @@ const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): n
 	mac.sp = 0;
 	mac.level_sp = -1;
 	mac.stop_word = stop_word;
-	const { cache } = mac;
 	// what the probes found holds for the rest of the text, unless the host went back
-	const probed = from >= l.probes_from;
-	cache.next_gt = probed ? l.next_gt : -1;
-	cache.next_rparen = probed ? l.next_rparen : -1;
+	if (from < l.probes_from) l.next_gt = l.next_rparen = -1;
 	// what a failed regex scan learned holds for any later `/` before the same end, so it
-	// passes from one brace root to the next, unless the host went back
-	const carried = term !== 0 && l.regex_end === l.end && from >= l.regex_from;
-	cache.regex_line_end = carried ? l.regex_line_end : -1;
-	cache.regex_dead_end = carried ? l.regex_dead_end : -1;
-	mac_push_window(mac, from, l.end, false, R_ROOT, -1, 0, term, term === 0 ? 0 : 1);
-	run_ts(mac);
-	const close = mac.stack[0]!.ret_a;
-	l.next_gt = cache.next_gt;
-	l.next_rparen = cache.next_rparen;
-	l.probes_from = close === -1 ? l.end : close;
-	if (term !== 0) {
+	// passes from one brace root to the next, past any other root, unless the host went back
+	const { regex_line_end, regex_dead_end } = l;
+	if (term === 0 || l.regex_end !== l.end || from < l.regex_from) {
+		l.regex_line_end = l.regex_dead_end = -1;
+	}
+	mac_push_window(mac, FK_ROOT, from, l.end, term);
+	const close = run_ts(mac);
+	l.probes_from = close;
+	if (term === 0) {
+		l.regex_line_end = regex_line_end;
+		l.regex_dead_end = regex_dead_end;
+	} else {
 		l.regex_end = l.end;
-		l.regex_from = close === -1 ? l.end : close;
-		l.regex_line_end = cache.regex_line_end;
-		l.regex_dead_end = cache.regex_dead_end;
+		l.regex_from = close;
 	}
 	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
 	if (mac.stack.length > FRAMES_RETAIN_MAX) mac.stack.length = FRAMES_RETAIN_MAX;
 	if (mac.levels.length > LEVELS_RETAIN_MAX) mac.levels = mac.levels.slice(0, LEVELS_RETAIN_MAX);
 	ts_machines.push(mac);
-	return close;
+	return close < l.end ? close : -1;
 };
 
 const lex_ts = (l: Lexer): void => {
@@ -2213,15 +1871,10 @@ const lex_ts = (l: Lexer): void => {
 		i = line_end;
 	}
 	lex_ts_root(l, i, 0, '');
-	l.pos = l.end;
 };
 
 /** Runs the root window in terminator mode, as a template's `${…}` body runs. */
-const lex_ts_to_brace = (l: Lexer, stop_word = ''): number => {
-	const close = lex_ts_root(l, l.pos, 125, stop_word);
-	l.pos = close === -1 ? l.end : close;
-	return close;
-};
+const lex_ts_to_brace = (l: Lexer, stop_word = ''): number => lex_ts_root(l, l.pos, 125, stop_word);
 
 /**
  * TypeScript and JS, registered as `ts`, `typescript`, `js`, and `javascript`.
