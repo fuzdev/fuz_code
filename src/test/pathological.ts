@@ -488,5 +488,32 @@ export const PATHOLOGICAL_CASES: Array<PathologicalCase> = [
 		name: 'svelte_as_open',
 		lang: 'svelte',
 		generate: (size) => repeat_to_size('{a as [b}', size)
+	},
+	{
+		// a fence per list item that only the next item ends
+		name: 'md_fence_open_per_item',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- a\n  ```ts\n  /*\n', size)
+	},
+	{
+		// a fence that isn't lexed as one per item, and lines that each look for its end
+		name: 'md_fence_on_marker_line',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- ```\n  ``\n', size)
+	},
+	{
+		// one line of markers, each an item in the one before, then a line that ends them all
+		name: 'md_items_on_one_line',
+		lang: 'md',
+		generate: (size) => repeat_to_size('- ', size) + '\na'
+	},
+	{
+		// items nested ever deeper, with a fence in each
+		name: 'md_items_full_depth',
+		lang: 'md',
+		generate: (size) =>
+			Array.from({ length: Math.round(Math.sqrt(size / 4)) }, (_, n) => ' '.repeat(n * 2))
+				.map((indent) => `${indent}- a\n${indent}  ~~~\n${indent}  ~~~\n`)
+				.join('')
 	}
 ];

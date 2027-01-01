@@ -25,11 +25,21 @@ import {
  * `lexer_markup.ts`).
  *
  * It covers common Markdown rather than all of CommonMark. Every block but a
- * list item starts at column 0, a list item has a `-` or `*` marker, and a fence
- * is backticks. Ordered lists, `~~~` fences, setext headings, indented code,
- * tables, `<https://…>` autolinks, and backslash escapes other than of a backtick
- * aren't recognized. Their lines lex like any others: a `# comment` in a `~~~` fence is
- * a heading, and the `---` under a setext heading is an `hr`.
+ * list item and a fence starts at column 0, and a list item has a `-` or `*` marker.
+ * Ordered lists, `+` items, setext headings, indented code, tables, `<https://…>`
+ * autolinks, and backslash escapes other than of a backtick aren't recognized. Their
+ * lines lex like any others: the `---` under a setext heading is an `hr`.
+ *
+ * Fences follow CommonMark, in the items of every kind of list too. The main exceptions:
+ *
+ * - One in a blockquote, or on the same line as its list marker, lexes as text.
+ * - One on the line after an HTML tag, with no blank line between, is a fence.
+ * - Its lines keep their indentation in the text that the embedded lexer reads. So in a
+ *   list, a Markdown heading or the end of a bash heredoc, which start at column 0,
+ *   isn't found, and neither is a fence in Markdown that's indented four or more columns.
+ * - A line of text left of a list item's content ends the item even in a paragraph, and
+ *   any number starts one there. This matters only to a fence below that's indented
+ *   four or more columns, never closes, or has code left of the item's content.
  *
  * Inline constructs end within their line, except raw markup in a paragraph, and code
  * spans, which end within their paragraph. One that crosses the end of a list item's or
@@ -39,7 +49,7 @@ import {
  * inside of emphasis or a link's text isn't scanned for more of them, so a link in
  * bold is only bold.
  *
- * Resilience: an unterminated fence extends to the end of the window.
+ * Resilience: an unterminated fence extends to the end of its list item, or of the window.
  *
  * @module
  */
@@ -100,15 +110,22 @@ add_fence_lang('sh bash shell', 'sh', T_LANG_BASH);
 add_fence_lang('md markdown', 'md', T_LANG_MD);
 add_fence_lang('rust rs', 'rust', T_LANG_RUST);
 
-/** Whether `c` is an ASCII letter. No block marker starts with one. */
-const is_ascii_letter = (c: number): boolean => (c | 0x20) >= 97 && (c | 0x20) <= 122;
+/**
+ * The chars that can start a line that isn't a paragraph's text: blanks, and the first of
+ * each block's marker. A line that starts with any other skips the checks for blocks.
+ */
+const MD_BLOCK_START = new Uint8Array(128);
+for (const c of ' \t#>-*+_=`~0123456789') MD_BLOCK_START[c.charCodeAt(0)] = 1;
+
+const is_block_start = (c: number): boolean => c < 128 && MD_BLOCK_START[c] === 1;
 
 /** Line-internal whitespace: a space or tab, where `is_space` includes newlines. */
 const is_line_space = (c: number): boolean => c === 32 || c === 9;
 
-const next_line_start = (text: string, from: number, end: number): number => {
-	const nl = text.indexOf('\n', from);
-	return nl === -1 || nl >= end ? end : nl + 1;
+/** Returns the start of the line after the one that ends at `le`, by `scan_to_line_end`. */
+const next_line_start = (text: string, le: number, end: number): number => {
+	if (le >= end) return end;
+	return text.charCodeAt(le) === 13 ? le + 2 : le + 1;
 };
 
 /** Returns the index of the first char in `[i, end)` that isn't a space or a tab, or `end`. */
@@ -135,13 +152,20 @@ const LINE_QUOTE = 4;
 const LINE_HR = 5;
 const LINE_LIST = 6;
 
-/** Returns which block the line `[ls, le)` starts, or `LINE_TEXT` for none. */
+/**
+ * Returns which block the line `[ls, le)` starts, or `LINE_TEXT` for none. It's
+ * `LINE_FENCE` at any indentation, which `lex_md_line` checks against the list item that
+ * the line is in.
+ */
 const md_line_kind = (text: string, ls: number, le: number): number => {
 	if (ls >= le) return LINE_BLANK;
 	const c = text.charCodeAt(ls);
-	if (is_ascii_letter(c)) return LINE_TEXT;
+	if (!is_block_start(c)) return LINE_TEXT;
 
-	if (c === 96 && is_md_fence_open(text, ls, le)) return LINE_FENCE;
+	const m = is_line_space(c) ? skip_line_space(text, ls, le) : ls;
+	if (m === le) return LINE_BLANK;
+	const mc = text.charCodeAt(m);
+	if ((mc === 96 || mc === 126) && is_md_fence_open(text, m, le)) return LINE_FENCE;
 
 	// heading — 1-6 `#`s, then whitespace, then content
 	if (c === 35) {
@@ -168,9 +192,6 @@ const md_line_kind = (text: string, ls: number, le: number): number => {
 	}
 
 	// list item — optional indent, `-`/`*` marker, whitespace, content
-	const m = skip_line_space(text, ls, le);
-	if (m === le) return LINE_BLANK;
-	const mc = text.charCodeAt(m);
 	if (
 		(mc === 45 || mc === 42) &&
 		m + 1 < le &&
@@ -208,9 +229,9 @@ const skip_line_markers = (text: string, ls: number, le: number): number => {
 
 /**
  * Whether the line `[ls, le)` can't continue the paragraph before it, by its `kind` and
- * by the markers of the blocks that otherwise lex as text: numbered items, `+` items,
- * indented fences, `~~~` fences, the `===` under a heading, and empty headings. `quoted`
- * is for a paragraph in a blockquote, whose lines can each have the `>`.
+ * by the markers of the blocks that otherwise lex as text: numbered items, `+` items, the
+ * `===` under a heading, and empty headings. `quoted` is for a paragraph in a blockquote,
+ * whose lines can each have the `>` before a marker or a fence.
  */
 const ends_md_paragraph = (
 	text: string,
@@ -221,6 +242,7 @@ const ends_md_paragraph = (
 ): boolean => {
 	if (kind !== LINE_TEXT && !(quoted && kind === LINE_QUOTE)) return true;
 	let i = skip_line_space(text, ls, le);
+	if (!is_block_start(text.charCodeAt(i))) return false;
 	if (text.charCodeAt(i) === 62) {
 		if (!quoted) return true;
 		i = skip_line_space(text, i + 1, le);
@@ -228,7 +250,7 @@ const ends_md_paragraph = (
 	}
 	return (
 		skip_line_markers(text, i, le) !== i ||
-		is_any_fence_open(text, i, le) ||
+		is_md_fence_open(text, i, le) ||
 		is_run_line(text, i, le, 61, le) || // ===
 		is_run_line(text, i, le, 35, i + 6) // a heading with no text
 	);
@@ -246,10 +268,6 @@ const is_run_line = (
 	const run_end = scan_run(text, i, le, code);
 	return run_end <= max_end && skip_line_space(text, run_end, le) === le;
 };
-
-/** Whether `i` starts a run of three or more backticks or tildes that can open a fence. */
-const is_any_fence_open = (text: string, i: number, le: number): boolean =>
-	text.startsWith('~~~', i) || is_md_fence_open(text, i, le);
 
 /** Returns the exclusive end of the run of `code` that starts at `i`. */
 const scan_run = (text: string, i: number, end: number, code: number): number => {
@@ -447,10 +465,18 @@ interface MdScanCache {
 	span_close: number;
 	/** The exclusive end of that run. */
 	span_end: number;
-	/** The length of the run that opened a fence the lexer doesn't recognize, or `0`. */
+	/**
+	 * The content columns of the list items that the line is in, by depth, after a `0` for no
+	 * item. Those past `item_depth` are of items that ended: a `pop` would reallocate.
+	 */
+	items: Array<number>;
+	item_depth: number;
+	/** The length of the run that opened a fence that isn't lexed as one, or `0` outside one. */
 	fence_len: number;
 	/** That run's char. */
 	fence_char: number;
+	/** The column that each line of that fence is at or past, or `-1` when each has a `>`. */
+	fence_indent: number;
 }
 
 /**
@@ -632,92 +658,174 @@ const lex_md_inline = (
 };
 
 /**
- * Whether the line `[ls, le)` opens a fence: three or more backticks at its
- * start and none after them, so a line starting with a triple-backtick code span
- * doesn't.
+ * Whether the text at `i`, the first on a line that ends at `le`, can open a fence: three
+ * or more backticks or tildes. A backtick after a run of backticks makes it a code span.
  */
-const is_md_fence_open = (text: string, ls: number, le: number): boolean => {
-	let i = ls;
-	while (i < le && text.charCodeAt(i) === 96) i++;
-	if (i - ls < 3) return false;
-	while (i < le && text.charCodeAt(i) !== 96) i++;
-	return i === le;
+const is_md_fence_open = (text: string, i: number, le: number): boolean => {
+	const c = text.charCodeAt(i);
+	if (c !== 96 && c !== 126) return false;
+	let j = scan_run(text, i, le, c);
+	if (j - i < 3) return false;
+	if (c === 126) return true;
+	while (j < le && text.charCodeAt(j) !== 96) j++;
+	return j === le;
+};
+
+/** Whether the text at `i` closes a fence that `len` of `code` opened, at any indentation. */
+const is_md_fence_close = (
+	text: string,
+	i: number,
+	le: number,
+	code: number,
+	len: number
+): boolean => {
+	if (text.charCodeAt(i) !== code) return false;
+	const run_end = scan_run(text, i, le, code);
+	return run_end - i >= len && skip_line_space(text, run_end, le) === le;
+};
+
+/** Returns the column of `to`, when `from` on the same line is at `col`. Tab stops are 4 apart. */
+const scan_column = (text: string, from: number, to: number, col: number): number => {
+	let c = col;
+	for (let i = from; i < to; i++) c = text.charCodeAt(i) === 9 ? (c | 3) + 1 : c + 1;
+	return c;
 };
 
 /**
- * Lexes a fenced code block from the opening backticks at `ls` (`is_md_fence_open`),
- * returning the position after the block. The close fence is a col-0 line of
- * ≥ the opening count of backticks, with only spaces and tabs after them; an
- * unterminated fence extends to the window end. Known info words embed their
- * language inside a `lang_*` container; unknown/absent info leaves the content
- * plain.
+ * Lexes a fenced code block from its opening run at `start` (`is_md_fence_open`),
+ * returning the position after the block. In a list item, its lines are indented to the
+ * item's content column.
+ *
+ * It closes at a run of the same char that's at least as long, indented up to three
+ * columns past that, with only spaces and tabs after it. One that never closes ends with
+ * its item, before the first line with text that's indented less, or at the window's end.
+ *
+ * Known info words embed their language inside a `lang_*` container. Unknown or absent
+ * info leaves the content plain.
  */
-const lex_md_fence = (l: Lexer, ls: number, le: number, next: number, end: number): number => {
+const lex_md_fence = (
+	l: Lexer,
+	start: number,
+	le: number,
+	next: number,
+	end: number,
+	cache: MdScanCache
+): number => {
 	const { text } = l;
-	let bt = ls;
-	while (bt < le && text.charCodeAt(bt) === 96) bt++;
-	const count = bt - ls;
-	// info word — immediately after the backticks, ending at whitespace or the
-	// line end
-	let w = bt;
+	const indent = cache.items[cache.item_depth]!; // the item's content column, or `0`
+	const code = text.charCodeAt(start);
+	const run_end = scan_run(text, start, le, code);
+	const count = run_end - start;
+	const info = skip_line_space(text, run_end, le);
+	let w = info;
 	while (w < le && !is_line_space(text.charCodeAt(w))) w++;
-	const lang = w > bt ? FENCE_LANGS.get(text.slice(bt, w)) : undefined;
+	const lang = w > info ? FENCE_LANGS.get(text.slice(info, w)) : undefined;
 
-	// find the close fence line
-	let close_ls = -1;
-	let close_le = end;
+	let close = -1;
+	let close_le = -1;
+	let last_le = le; // the end of the last line that isn't blank
 	let search = next;
 	while (search < end) {
 		const sle = scan_to_line_end(text, search, end);
-		if (text.charCodeAt(search) === 96) {
-			let b2 = search;
-			while (b2 < sle && text.charCodeAt(b2) === 96) b2++;
-			if (b2 - search >= count && !has_inline_content(text, b2, sle)) {
-				close_ls = search;
+		const i = skip_line_space(text, search, sle);
+		if (i < sle) {
+			const col = scan_column(text, search, i, 0) - indent;
+			if (col < 0) break;
+			if (col < 4 && is_md_fence_close(text, i, sle, code, count)) {
+				close = i;
 				close_le = sle;
 				break;
 			}
+			last_le = sle;
 		}
-		search = next_line_start(text, search, end);
+		search = next_line_start(text, sle, end);
 	}
 
-	l.open(T_FENCED_CODE, ls);
-	l.leaf(T_CODE_FENCE, ls, le);
-	const content_start = le; // includes the newline
-	const content_end = close_ls === -1 ? end : close_ls;
-	if (lang !== undefined && content_end > content_start) {
-		l.open(lang.container, content_start);
-		l.embed(lang.id, content_start, content_end);
+	// `search` is the close's line, the line after the item, or `end`
+	const content_end = close === -1 && search < end ? last_le : search;
+	l.open(T_FENCED_CODE, start);
+	l.leaf(T_CODE_FENCE, start, le);
+	if (lang !== undefined && content_end > le) {
+		l.open(lang.container, le); // includes the newline
+		l.embed(lang.id, le, content_end);
 		l.close(content_end);
 	}
-	if (close_ls === -1) {
-		l.close(end);
-		return end;
+	if (close === -1) {
+		l.close(content_end);
+		return search;
 	}
-	l.leaf(T_CODE_FENCE, close_ls, close_le);
+	l.leaf(T_CODE_FENCE, close, close_le);
 	l.close(close_le);
 	return next_line_start(text, close_le, end);
 };
 
+/** Returns the exclusive end of the list marker at `i`, such as `-` or `12.`, or `-1`. */
+const scan_list_marker = (text: string, i: number, le: number): number => {
+	const c = text.charCodeAt(i);
+	let j = i + 1;
+	if (is_digit(c)) {
+		while (j < le && is_digit(text.charCodeAt(j))) j++;
+		const d = text.charCodeAt(j);
+		if (j - i > 9 || (d !== 46 && d !== 41)) return -1; // . )
+		j++;
+	} else if (c !== 45 && c !== 42 && c !== 43) {
+		return -1; // not - * +
+	}
+	return j >= le || is_line_space(text.charCodeAt(j)) ? j : -1;
+};
+
 /**
- * Whether the line `[ls, le)` is in, opens, or closes a fence that isn't lexed as one: a
- * `~~~` one, or one in a list item or a blockquote. A stray backtick in its code would
+ * Updates the block state in `cache` for a line that isn't blank, and returns whether the
+ * line is in, opens, or closes a fence that isn't lexed as one: in a blockquote, on the
+ * line of a list marker, or indented too far. A stray backtick in the code of one would
  * otherwise pair with one lines below.
  */
-const track_unlexed_fence = (text: string, ls: number, le: number, cache: MdScanCache): boolean => {
-	if (is_ascii_letter(text.charCodeAt(ls))) return cache.fence_len !== 0;
-	const i = skip_line_markers(text, ls, le);
-	const c = text.charCodeAt(i);
-	if (cache.fence_len === 0) {
-		if ((c !== 96 && c !== 126) || !is_any_fence_open(text, i, le)) return false;
-		cache.fence_len = scan_run(text, i, le, c) - i;
-		cache.fence_char = c;
-	} else if (c === cache.fence_char) {
-		const run_end = scan_run(text, i, le, c);
-		if (run_end - i >= cache.fence_len && !has_inline_content(text, run_end, le)) {
-			cache.fence_len = 0;
+const track_md_line = (text: string, ls: number, le: number, cache: MdScanCache): boolean => {
+	const start = skip_line_space(text, ls, le);
+	let col = scan_column(text, ls, start, 0);
+
+	if (cache.fence_len !== 0) {
+		const { fence_indent } = cache;
+		if (fence_indent === -1 ? text.charCodeAt(start) === 62 : col >= fence_indent) {
+			const i = skip_line_markers(text, start, le);
+			if (
+				(fence_indent === -1 || col < fence_indent + 4) &&
+				is_md_fence_close(text, i, le, cache.fence_char, cache.fence_len)
+			) {
+				cache.fence_len = 0;
+			}
+			return true;
 		}
+		cache.fence_len = 0; // the line is outside its blockquote or list item
 	}
+
+	// a line left of an item's content is outside the item
+	const { items } = cache;
+	let indent = items[cache.item_depth]!;
+	while (indent > col) indent = items[--cache.item_depth]!;
+
+	// past three columns is indented code, or more of a paragraph
+	let i = start;
+	while (i < le && col - indent < 4) {
+		const marker_end = scan_list_marker(text, i, le);
+		if (marker_end === -1) break;
+		const content = skip_line_space(text, marker_end, le);
+		const marker_col = col + marker_end - i;
+		col = scan_column(text, marker_end, content, marker_col);
+		// past four columns, the content is indented code after one space
+		indent = content === le || col - marker_col > 4 ? marker_col + 1 : col;
+		items[++cache.item_depth] = indent;
+		i = content;
+	}
+	if (i === le || !is_block_start(text.charCodeAt(i))) return false;
+
+	const fence = skip_line_markers(text, i, le);
+	if (!is_md_fence_open(text, fence, le)) return false;
+	if (fence === start && col - indent < 4) return false;
+	cache.fence_char = text.charCodeAt(fence);
+	cache.fence_len = scan_run(text, fence, le, cache.fence_char) - fence;
+	if (text.charCodeAt(i) === 62) cache.fence_indent = -1;
+	else cache.fence_indent = col - indent < 4 ? indent : indent + 4;
 	return true;
 };
 
@@ -736,9 +844,14 @@ const lex_md_line = (
 ): number => {
 	const { text } = l;
 	const kind = md_line_kind(text, ls, le);
-	if (kind === LINE_FENCE) {
-		cache.fence_len = 0;
-		return lex_md_fence(l, ls, le, next, end);
+	if (kind === LINE_BLANK) return next;
+	let in_fence = false;
+	// most lines skip this
+	if (cache.fence_len !== 0 || cache.item_depth !== 0 || is_block_start(text.charCodeAt(ls))) {
+		in_fence = track_md_line(text, ls, le, cache);
+		if (kind === LINE_FENCE && !in_fence) {
+			return lex_md_fence(l, skip_line_space(text, ls, le), le, next, end, cache);
+		}
 	}
 	if (kind === LINE_HR) {
 		l.leaf(T_HR, ls, le);
@@ -746,16 +859,14 @@ const lex_md_line = (
 	}
 
 	cache.quoted = kind === LINE_QUOTE;
-	const in_fence = track_unlexed_fence(text, ls, le, cache);
 	// a line that starts with a `|` is a table row, whose cells end on it
 	cache.wraps = kind !== LINE_HEADING && !in_fence && text.charCodeAt(ls) !== 124;
 
-	if (kind === LINE_TEXT) {
-		// paragraph text — markup constructs may span lines
+	if (kind === LINE_TEXT || kind === LINE_FENCE) {
+		// paragraph text, or a fence line indented too far — markup constructs may span lines
 		const after = lex_md_inline(l, ls, le, end, cache);
-		return next_line_start(text, after > le ? after : le, end);
+		return after > le ? next_line_start(text, scan_to_line_end(text, after, end), end) : next;
 	}
-	if (kind === LINE_BLANK) return next;
 
 	// a container of one line, with a marker
 	let marker_end = ls;
@@ -793,8 +904,11 @@ const lex_md = (l: Lexer): void => {
 		quoted: false,
 		span_close: -1,
 		span_end: -1,
+		items: [0],
+		item_depth: 0,
 		fence_len: 0,
-		fence_char: 0
+		fence_char: 0,
+		fence_indent: 0
 	};
 	start_markup_probes(l);
 	let i = l.pos;
@@ -805,33 +919,45 @@ const lex_md = (l: Lexer): void => {
 			i = next_line_start(text, i, end);
 			continue;
 		}
-		i = lex_md_line(l, i, le, next_line_start(text, i, end), end, cache);
+		i = lex_md_line(l, i, le, next_line_start(text, le, end), end, cache);
 	}
 	l.markup_probes_from = end;
 	l.pos = end;
 };
 
+interface MdSnippetFence {
+	/** The column of the marker. */
+	col: number;
+	marker: string;
+	info: string;
+}
+
 /**
- * Returns a fence line's marker run and info word, or `null` for a line
- * that isn't one: up to three spaces, three or more backticks or tildes,
- * then the info string's first word. After a backtick marker the info string
- * can't hold a backtick.
+ * Returns a line's fence marker and the first word of its info string, or `null` for a
+ * line that neither opens nor closes a fence. It's at any indentation, since a snippet
+ * may not show the list item that the line is in.
  */
-const parse_snippet_fence = (line: string): { marker: string; info: string } | null => {
-	let i = 0;
-	while (i < 3 && line.charCodeAt(i) === 32) i++;
-	const c = line.charCodeAt(i);
-	if (c !== 96 && c !== 126) return null; // ` ~
-	let j = i;
-	while (line.charCodeAt(j) === c) j++;
-	if (j - i < 3) return null;
-	if (c === 96 && line.includes('`', j)) return null;
-	let k = j;
-	while (is_space(line.charCodeAt(k))) k++;
+const parse_snippet_fence = (line: string): MdSnippetFence | null => {
+	const end = line.length;
+	const i = skip_line_space(line, 0, end);
+	if (!is_md_fence_open(line, i, end)) return null;
+	const run_end = scan_run(line, i, end, line.charCodeAt(i));
+	const k = skip_line_space(line, run_end, end);
 	let e = k;
-	while (e < line.length && !is_space(line.charCodeAt(e))) e++;
-	return { marker: line.slice(i, j), info: line.slice(k, e) };
+	while (e < end && !is_space(line.charCodeAt(e))) e++;
+	return {
+		col: scan_column(line, 0, i, 0),
+		marker: line.slice(i, run_end),
+		info: line.slice(k, e)
+	};
 };
+
+/**
+ * Returns a line that opens the list items a fence at `col` has to be in to be one, or `''`
+ * up to column 1. Each `+` has its content two columns on. The last one's is at the fence
+ * or a column left of it, so that a fence guessed wrong ends where the indentation does.
+ */
+const snippet_fence_items = (col: number): string => (col < 2 ? '' : '+ '.repeat(col >> 1) + '\n');
 
 const SHELL_LINE_STARTS = ['$ ', 'cd ', 'npm ', 'gro ', 'cargo ', 'git '];
 
@@ -882,27 +1008,31 @@ const guess_fence_lang = (lines: ReadonlyArray<string>): string => {
 	return 'ts';
 };
 
-/**
- * Returns the fence open after `lines`, as its opener line with a newline
- * (`''` for none), given `start` open before them.
- */
-const fence_after = (lines: ReadonlyArray<string>, start: string): string => {
+/** A fence that the lines of a snippet leave open. */
+interface MdOpenFence {
+	fence: MdSnippetFence;
+	/** The lines that open it, for the next snippet's `prefix`. */
+	prefix: string;
+}
+
+/** Whether `fence`, in or after the code of `open`, closes it. */
+const closes_snippet_fence = (fence: MdSnippetFence, open: MdSnippetFence): boolean =>
+	fence.info === '' &&
+	fence.col < open.col + 4 &&
+	fence.marker.charCodeAt(0) === open.marker.charCodeAt(0) &&
+	fence.marker.length >= open.marker.length;
+
+/** Returns the fence open after `lines`, given `start` open before them. */
+const fence_after = (
+	lines: ReadonlyArray<string>,
+	start: MdOpenFence | null
+): MdOpenFence | null => {
 	let open = start;
 	for (const line of lines) {
 		const fence = parse_snippet_fence(line);
 		if (!fence) continue;
-		if (open === '') {
-			open = line + '\n';
-			continue;
-		}
-		const opener = parse_snippet_fence(open)!.marker;
-		if (
-			fence.info === '' &&
-			fence.marker.charCodeAt(0) === opener.charCodeAt(0) &&
-			fence.marker.length >= opener.length
-		) {
-			open = '';
-		}
+		if (open === null) open = { fence, prefix: snippet_fence_items(fence.col) + line + '\n' };
+		else if (closes_snippet_fence(fence, open.fence)) open = null;
 	}
 	return open;
 };
@@ -910,41 +1040,61 @@ const fence_after = (lines: ReadonlyArray<string>, start: string): string => {
 /**
  * Markdown's `snippet_prefix`. The snippet's first fence line decides:
  *
- * - With an info string it opens a fence, so none was open before.
+ * - With an info string it opens a fence, so none was open before, unless it's indented
+ *   too far past the one that the previous snippets left open.
  * - When the previous snippets left a fence open, the snippet starts in it.
- * - When they left none, a bare one that ends a run of lines (text before it, a
- *   blank line or the snippet's end after) closes a fence whose opener isn't
- *   shown, with a language guessed from the lines. Any other opens a plain block.
+ * - When they left none, a bare one may close a fence whose opener isn't shown
+ *   (`closes_unseen_fence`), with a language guessed from the lines. Any other opens a
+ *   plain block.
  *
  * Without a fence line, the snippet is in whatever fence the previous ones left
  * open. Only fences a snippet showed carry to the next.
+ *
+ * An indented fence is often in a list item that the snippet doesn't show, so the prefix
+ * opens one (`snippet_fence_items`).
  */
 const md_snippet_prefix = (lines: ReadonlyArray<string>, state: unknown): SyntaxSnippetPrefix => {
-	const carried = (state as string | null) ?? '';
-	let prefix = carried;
+	const carried = state as MdOpenFence | null;
+	let open = carried;
+	let prefix = carried?.prefix ?? '';
 	for (let i = 0; i < lines.length; i++) {
 		const fence = parse_snippet_fence(lines[i]!);
 		if (!fence) continue;
-		if (fence.info !== '') prefix = '';
-		else if (carried === '') {
-			const before = lines[i - 1];
-			const after = lines[i + 1];
-			const closes =
-				before !== undefined &&
-				before.trim() !== '' &&
-				(after === undefined || after.trim() === '');
-			prefix = closes ? fence.marker + guess_fence_lang(lines) + '\n' : '';
+		const bare = fence.info === '';
+		if (carried && (bare || fence.col >= carried.fence.col + 4)) break;
+		open = null;
+		prefix = snippet_fence_items(fence.col);
+		if (bare && closes_unseen_fence(lines, i)) {
+			const opener = lines[i]!.trimEnd() + guess_fence_lang(lines);
+			open = { fence, prefix: prefix + opener + '\n' };
+			prefix = open.prefix;
 		}
 		break;
 	}
-	return { prefix, state: fence_after(lines, prefix) };
+	return { prefix, state: fence_after(lines, open) };
+};
+
+/**
+ * Whether the bare fence at `i`, the first of a snippet's `lines`, closes one whose opener
+ * isn't shown. After a blank line it doesn't, and before one it does. Otherwise it does when
+ * the next fence has an info string, so opens one, and not when that's bare. With no other
+ * fence, it does when text comes before it.
+ */
+const closes_unseen_fence = (lines: ReadonlyArray<string>, i: number): boolean => {
+	if (i > 0 && lines[i - 1]!.trim() === '') return false;
+	if ((lines[i + 1] ?? '').trim() === '') return true;
+	for (let j = i + 1; j < lines.length; j++) {
+		const next = parse_snippet_fence(lines[j]!);
+		if (next) return next.info !== '';
+	}
+	return i > 0;
 };
 
 /**
  * Markdown, registered as `md` and `markdown`.
  *
- * A fence's content is styled when the word right after its backticks is one that
- * `FENCE_LANGS` lists, such as `ts`, and that language is registered. Any other
+ * A fence's content is styled when the first word after its backticks or tildes is one
+ * that `FENCE_LANGS` lists, such as `ts`, and that language is registered. Any other
  * word leaves it plain, even the id of a language you registered.
  */
 export const lexer_md: SyntaxLang = {

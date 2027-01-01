@@ -154,6 +154,29 @@ def hello(name):
 hello("world")
 ```
 
+### In a list
+
+- a fence in a list item
+
+  ```ts
+  const item: Array<number> = [1];
+  ```
+
+  text after it
+
+10. an ordered item
+
+    ~~~ sh
+    echo "$HOME" # tildes
+    ~~~
+
+    - a nested item with no closing fence
+
+      ```json
+      {"nested": true}
+
+Text after the list, with `code`.
+
 ## Edge Cases
 
 **bold** and **bold** in the same line.

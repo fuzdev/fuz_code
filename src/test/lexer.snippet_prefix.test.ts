@@ -4,7 +4,8 @@ import { lexer_markup } from '#lib/lexer_markup.ts';
 import { lexer_svelte } from '#lib/lexer_svelte.ts';
 import { lexer_md } from '#lib/lexer_md.ts';
 import { lexer_ts } from '#lib/lexer_ts.ts';
-import type { SyntaxLang } from '#lib/lexer.ts';
+import { syntax_events_to_tokens, type SyntaxLang } from '#lib/lexer.ts';
+import { syntax_styler_global } from '#lib/syntax_styler_global.ts';
 
 /**
  * Calls `lang.snippet_prefix` over `snippets` in order, as one text's
@@ -164,6 +165,75 @@ describe('md snippet_prefix', () => {
 		assert.deepEqual(prefixes(lexer_md, ['```js```\ntext', 'more']), ['', '']);
 		// a tilde fence's info string can hold a backtick
 		assert.deepEqual(prefixes(lexer_md, ['~~~ a`b\ntext', 'more']), ['', '~~~ a`b\n']);
+	});
+
+	test('a bare fence after text closes one, when another fence does not close it', () => {
+		// text often follows a fence in a list with no blank line between
+		const item = '  npm i\n  ```\n- b `c`\n- d';
+		assert.strictEqual(prefix(lexer_md, item), '+ \n  ```sh\n');
+		assert.strictEqual(prefix(lexer_md, 'let a;\n```\nb\n\n```ts\nlet c;'), '```ts\n');
+		assert.strictEqual(prefix(lexer_md, 'a\n```\nb\n```'), '');
+		assert.strictEqual(prefix(lexer_md, 'a\n\n```\nb\n\n```ts'), '');
+		// at the snippet's start, the lines after it have to tell
+		assert.strictEqual(prefix(lexer_md, '```\n\na'), '```ts\n');
+		assert.strictEqual(prefix(lexer_md, '```\na\n\n```sh\nls'), '```ts\n');
+		assert.strictEqual(prefix(lexer_md, '```\na\n'), '');
+	});
+
+	test('an indented fence gets a list item to be in', () => {
+		const snippets = ['1. a\n\n    ```ts\n    let b;', '    let c;', '    ```\n    d'];
+		assert.deepEqual(prefixes(lexer_md, [...snippets, 'e']), [
+			'+ + \n',
+			'+ + \n    ```ts\n',
+			'+ + \n    ```ts\n',
+			''
+		]);
+		assert.strictEqual(prefix(lexer_md, '\t\tls\n\t\t$ cd\n\t\t```'), '+ + + + \n\t\t```sh\n');
+		assert.strictEqual(prefix(lexer_md, '   gro check\n   ```\n'), '+ \n   ```sh\n');
+		assert.strictEqual(prefix(lexer_md, ' gro check\n ```\n'), ' ```sh\n');
+	});
+
+	test('a fence indented past its opener by more than three columns is code', () => {
+		assert.deepEqual(prefixes(lexer_md, ['```md\na', '    ```\nb', '   ```\n', 'c']), [
+			'',
+			'```md\n',
+			'```md\n',
+			''
+		]);
+		// one with an info string doesn't mean that a fence closed unseen
+		assert.deepEqual(prefixes(lexer_md, ['```\na', '    ~~~ b\nc', '```\n', 'd']), [
+			'',
+			'```\n',
+			'```\n',
+			''
+		]);
+	});
+
+	test('the lexer reads each prefix as the fence it opens', () => {
+		for (const marker of ['```', '~~~~']) {
+			for (const indent of [
+				'',
+				'  ',
+				'   ',
+				'    ',
+				'     ',
+				'      ',
+				'       ',
+				'\t\t\t',
+				' '.repeat(23)
+			]) {
+				const snippet = `${indent}let a;\n${indent}${marker}\n\n${indent}# b`;
+				const text = prefix(lexer_md, snippet) + snippet;
+				const fences = syntax_events_to_tokens(syntax_styler_global.lex(text, 'md')).filter(
+					(t) => t.type === 'code_fence' || t.type === 'lang_ts'
+				);
+				assert.deepEqual(
+					fences.map((t) => text.slice(t.start, t.end)),
+					[`${marker}ts`, `\n${indent}let a;\n`, marker],
+					JSON.stringify(text)
+				);
+			}
+		}
 	});
 
 	test('a snippet that starts in a ts doc comment opens one', () => {

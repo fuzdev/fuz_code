@@ -781,6 +781,17 @@ describe('snippet prefixes', () => {
 		assert.strictEqual(diverging, 0);
 	});
 
+	test('a markdown hunk in the fence of a list item lexes its lines as the fence', () => {
+		const a =
+			'# title\n\n10. item\n\n    ```ts\n' +
+			lines_of('    const value_', 12).replaceAll(/(\d+)\n/g, '$1 = $1;\n') +
+			'    ```\n\ntext\n';
+		const b = a.replace('const value_10 = 10;', 'const value_10 = 100;');
+		const { rows, diverging } = count_diverging(a, b, 'md');
+		assert.isAbove(rows, 6);
+		assert.strictEqual(diverging, 0);
+	});
+
 	test('a ts hunk that starts in a doc comment highlights as one', () => {
 		const a = '/*\n' + lines_of(' * line ', 12) + ' */\nconst a = 1;\n';
 		const b = a.replace(' * line 8', ' * line eight');

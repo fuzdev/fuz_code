@@ -150,6 +150,141 @@ describe('lexer_md fences', () => {
 		]);
 	});
 
+	test('a fence in a list item has the tokens of one at column 0', () => {
+		for (const before of [
+			'- a\n\n  ',
+			'* a\n  ',
+			'+ a\n\n  ',
+			'1. a\n   ',
+			'10) a\n\n    ',
+			'-\ta\n\n\t'
+		]) {
+			const pad = /[ \t]*$/.exec(before)![0];
+			const text = `${before}\`\`\`ts\n${pad}let x;\n\n${pad}\`\`\`\n${pad}b \`c\``;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);
+			const tokens = tokens_of(text);
+			const at = tokens.findIndex(([type]) => type === 'fenced_code');
+			assert.deepEqual(
+				tokens.slice(at, at + 6),
+				[
+					['fenced_code', `\`\`\`ts\n${pad}let x;\n\n${pad}\`\`\``],
+					['code_fence', '```ts'],
+					['lang_ts', `\n${pad}let x;\n\n`],
+					['keyword', 'let'],
+					['punctuation', ';'],
+					['code_fence', '```']
+				],
+				text
+			);
+			assert.deepEqual(picked(text, ['inline_code']), [['inline_code', '`c`']]);
+		}
+	});
+
+	test('a fence is indented up to three spaces past its list item', () => {
+		const is_fence = (text: string): boolean => picked(text, ['fenced_code']).length > 0;
+		assert.ok(is_fence('   ```\na'));
+		assert.ok(!is_fence('    ```\na'));
+		assert.ok(!is_fence('\t```\na'));
+		assert.ok(is_fence('- a\n\n     ```\n     b'));
+		assert.ok(!is_fence('- a\n\n      ```\n      b'));
+		assert.ok(is_fence('- a\n  - b\n\n       ```\n       c'));
+		// past an item that starts with indented code, and one with no text
+		assert.ok(is_fence('-      a\n\n    ```\n    b'));
+		assert.ok(is_fence('-\n     ```\n     b'));
+		// a list number has up to nine digits
+		assert.ok(is_fence('123456789. a\n\n             ```\n             b'));
+		assert.ok(!is_fence('1234567890. a\n\n             ```\n             b'));
+		// so does its close
+		assert.deepEqual(picked('```\na\n    ```\nb\n   ```\n# h', ['fenced_code', 'heading']), [
+			['fenced_code', '```\na\n    ```\nb\n   ```'],
+			['heading', '# h']
+		]);
+	});
+
+	test('the list item a fence is in', () => {
+		const is_fence = (before: string): boolean =>
+			picked(`${before}    ~~~\n    b`, ['code_fence']).some(([, text]) => text === '~~~');
+		assert.ok(is_fence('- a\n'));
+		assert.ok(is_fence('1. a\n2. b\n\n'));
+		assert.ok(is_fence('- a\n  - b\n  c\n\n'));
+		// a line left of the item's content ends it
+		assert.ok(!is_fence('- a\n\nb\n\n'));
+		assert.ok(!is_fence('- a\n# h\n'));
+		assert.ok(!is_fence('1. a\n\n```\n```\n\n'));
+		// a marker in indented code is code
+		assert.ok(!is_fence('a\n\n     - b\n'));
+	});
+
+	test('an unterminated fence in a list item ends with the item', () => {
+		for (const br of ['\n', '\r\n']) {
+			for (const after of ['- b', '# h', 'text', ' ```']) {
+				const text = ['- a', '', '  ```ts', '  /* b', '', `${after} \`c`, '`'].join(br);
+				assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);
+				const fences = picked(text, ['fenced_code', 'comment']);
+				assert.deepEqual(fences.slice(0, 2), [
+					['fenced_code', `\`\`\`ts${br}  /* b`],
+					['comment', '/* b']
+				]);
+			}
+		}
+		// up to the outer item's content
+		assert.deepEqual(picked('- a\n  - b\n    ```\n    c\n  d', ['fenced_code']), [
+			['fenced_code', '```\n    c']
+		]);
+		// with no code, and at the end of the text
+		assert.deepEqual(picked('- a\n  ```ts\nb', ['fenced_code', 'lang_ts']), [
+			['fenced_code', '```ts']
+		]);
+		assert.deepEqual(picked('- a\n  ```ts\n  b\n', ['fenced_code']), [
+			['fenced_code', '```ts\n  b\n']
+		]);
+	});
+
+	test('tildes open a fence that only tildes close', () => {
+		const text = '~~~ts a`b\nlet x;\n```\n~~~~\n# h';
+		assert.deepEqual(picked(text, ['code_fence', 'keyword', 'heading']), [
+			['code_fence', '~~~ts a`b'],
+			['keyword', 'let'],
+			['code_fence', '~~~~'],
+			['heading', '# h']
+		]);
+		assert.deepEqual(picked('```\n~~~\n```', ['code_fence']), [
+			['code_fence', '```'],
+			['code_fence', '```']
+		]);
+	});
+
+	test('blanks may come before the info word', () => {
+		for (const open of ['``` ts', '```\t ts x', '~~~ ts']) {
+			const text = `${open}\nlet x;\n${open.slice(0, 3)}`;
+			assert.deepEqual(picked(text, ['code_fence', 'lang_ts'])[1], ['lang_ts', '\nlet x;\n'], open);
+		}
+	});
+
+	test('an embedded language stays in an indented fence', () => {
+		for (const [lang, code] of [
+			['sh', '  cat <<EOF\n  a\n  EOF'],
+			['svelte', '  <script>\n    let a = `'],
+			['html', '  <style>\n  a {'],
+			['md', '  ```ts\n  let a;']
+		]) {
+			const text = `- a\n\n  \`\`\`\`${lang}\n${code}\n  \`\`\`\`\n\n# h`;
+			assert.deepEqual(validate_syntax_events(syntax_styler_global.lex(text, 'md')), []);
+			assert.deepEqual(
+				picked(text, ['fenced_code', 'heading']).filter(([, t]) => !t.startsWith('```ts')),
+				[
+					['fenced_code', text.slice(5 + 2, -5)],
+					['heading', '# h']
+				]
+			);
+		}
+		const svelte = '- a\n\n  ```svelte\n  <script>\n    let b;\n  </script>\n  <b>c</b>\n  ```';
+		assert.deepEqual(picked(svelte, ['lang_ts', 'keyword']), [
+			['lang_ts', '\n    let b;\n  '],
+			['keyword', 'let']
+		]);
+	});
+
 	test('deep self-embed cascades stay valid without overflowing the stack', () => {
 		// each unterminated ```md fence embeds the rest of the document as
 		// markdown — the embed depth cap bounds the cascade
@@ -270,17 +405,26 @@ describe('lexer_md inline', () => {
 
 	test('a stray backtick in a fence that is not lexed as one stays on its line', () => {
 		for (const text of [
-			'- a\n\n  ```sh\n  echo `a\n  echo b`\n  ```\n',
-			'~~~\necho `a\necho b`\n~~~\n',
-			'> ```\n> echo `a\n> echo b`\n> ```\n'
+			'> ```\n> echo `a\n> echo b`\n> ```\n',
+			'- > ```\n  > echo `a\n  > echo b`\n  > ```\n',
+			'- ```sh\n  echo `a\n  echo b`\n  ```\n',
+			'a\n\n    ```\n    echo `a\n    echo b`\n    ```\n'
 		]) {
 			assert.deepEqual(picked(text, ['inline_code']), [], text);
 			assert.deepEqual(picked(`${text}\na \`b\nc\` d`, ['inline_code']), [
 				['inline_code', '`b\nc`']
 			]);
 		}
-		// one left open hides no fence at the start of a line
-		assert.deepEqual(picked('  ```\na\n\n```ts\nlet b;\n```', ['keyword']), [['keyword', 'let']]);
+		// its close isn't indented too far to be one
+		assert.deepEqual(
+			picked('- ```\n      ```\n  ```\n  ~~~\n  ~~~', ['code_fence']).map(([, text]) => text),
+			['~~~', '~~~']
+		);
+		// one left open ends with its blockquote or item, and hides no fence after it
+		for (const open of ['> ```\n> a\n\n', '- ```\n  a\n\nb\n\n', '    ```\n    a\nb\n\n']) {
+			const text = `${open}  \`\`\`ts\n  let c;\n  \`\`\``;
+			assert.deepEqual(picked(text, ['keyword']), [['keyword', 'let']], text);
+		}
 	});
 
 	test('emphasis closes outside code spans', () => {
