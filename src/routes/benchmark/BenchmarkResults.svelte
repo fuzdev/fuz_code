@@ -52,8 +52,10 @@
 					{#if impl !== 'html' && stats.improvement !== undefined}
 						<div>
 							<strong
-								class:positive_60={stats.improvement > 0}
-								class:negative_60={stats.improvement < 0}
+								class={{
+									positive_60: stats.improvement > 0,
+									negative_60: stats.improvement < 0
+								}}
 							>
 								{stats.improvement > 0 ? '+' : ''}{fmt(stats.improvement, 1)}%
 							</strong>

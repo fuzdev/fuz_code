@@ -94,7 +94,7 @@ Experimental: use `Code` in production.
 <!-- eslint-disable svelte/no-at-html-tags -->
 
 <!-- the two forms share no branch, so hydration replaces the server's HTML with the text to highlight -->
-<code {...rest} class:inline class:wrap data-lang={lang} bind:this={code_element}>
+<code {...rest} class={[rest.class, { inline, wrap }]} data-lang={lang} bind:this={code_element}>
 	{#if use_ranges && children}
 		{@render children(content)}
 	{:else if use_ranges}

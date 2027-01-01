@@ -744,10 +744,7 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 <div
 	{...rest}
 	bind:this={el}
-	class={['code_diff', rest.class]}
-	class:split
-	class:wrap
-	class:nomargin
+	class={['code_diff', rest.class, { split, wrap, nomargin }]}
 	data-lang={given_source ? to_source_lang(given_source) : lang}
 	{@attach split && select_one_side}
 >

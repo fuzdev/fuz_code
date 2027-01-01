@@ -213,8 +213,7 @@
 							{@const ms = result[key]}
 							{@const ratio = result[anchor] / ms}
 							<div
-								class="perf-row"
-								class:anchor={key === anchor}
+								class={['perf-row', { anchor: key === anchor }]}
 								role="row"
 								data-lang={result.lang}
 								data-renderer={key}

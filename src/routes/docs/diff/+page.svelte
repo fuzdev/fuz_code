@@ -139,10 +139,10 @@ export const VERSION = 2;
 			/>
 
 			<div class="row gap_xs mb_md">
-				<button type="button" class="sm" class:selected={!split} onclick={() => (split = false)}>
+				<button type="button" class={['sm', { selected: !split }]} onclick={() => (split = false)}>
 					unified
 				</button>
-				<button type="button" class="sm" class:selected={split} onclick={() => (split = true)}>
+				<button type="button" class={['sm', { selected: split }]} onclick={() => (split = true)}>
 					split
 				</button>
 			</div>
@@ -201,8 +201,7 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 					{#each VERSIONS as _, i (i)}
 						<button
 							type="button"
-							class="sm"
-							class:selected={from_version === i}
+							class={['sm', { selected: from_version === i }]}
 							onclick={() => (from_version = i)}
 						>
 							v{i + 1}
@@ -214,8 +213,7 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 					{#each VERSIONS as _, i (i)}
 						<button
 							type="button"
-							class="sm"
-							class:selected={to_version === i}
+							class={['sm', { selected: to_version === i }]}
 							onclick={() => (to_version = i)}
 						>
 							v{i + 1}
@@ -276,16 +274,14 @@ const model = create_diff_model(side(a_hash, a), side(b_hash, b));`}
 				<div class="row gap_xs">
 					<button
 						type="button"
-						class="sm"
-						class:selected={!expand_split}
+						class={['sm', { selected: !expand_split }]}
 						onclick={() => (expand_split = false)}
 					>
 						unified
 					</button>
 					<button
 						type="button"
-						class="sm"
-						class:selected={expand_split}
+						class={['sm', { selected: expand_split }]}
 						onclick={() => (expand_split = true)}
 					>
 						split

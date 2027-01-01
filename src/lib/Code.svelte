@@ -106,7 +106,7 @@ props go on the `<code>`.
 
 <!-- eslint-disable svelte/no-at-html-tags -->
 
-<code {...rest} class:inline class:wrap class:nomargin data-lang={lang}>
+<code {...rest} class={[rest.class, { inline, wrap, nomargin }]} data-lang={lang}>
 	{#if children}
 		{@render children(html_content)}
 	{:else}

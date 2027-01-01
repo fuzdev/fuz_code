@@ -73,8 +73,11 @@
 				{#each sample_langs as lang (lang)}
 					<button
 						type="button"
-						class="sized_sm deselectable {lang_colors[lang]}"
-						class:selected={shown_langs.has(lang)}
+						class={[
+							'sized_sm deselectable',
+							lang_colors[lang],
+							{ selected: shown_langs.has(lang) }
+						]}
 						onclick={() => toggle_lang(lang)}
 					>
 						{lang}
@@ -82,8 +85,7 @@
 				{/each}
 				<button
 					type="button"
-					class="sized_sm deselectable"
-					class:selected={all_shown}
+					class={['sized_sm deselectable', { selected: all_shown }]}
 					onclick={toggle_all}
 				>
 					all
@@ -93,16 +95,14 @@
 			<div class="row_wrap gap_xs mb_lg">
 				<button
 					type="button"
-					class="deselectable"
-					class:selected={show_html}
+					class={['deselectable', { selected: show_html }]}
 					onclick={() => (show_html = !show_html)}
 				>
 					html renderer
 				</button>
 				<button
 					type="button"
-					class="deselectable"
-					class:selected={show_highlight}
+					class={['deselectable', { selected: show_highlight }]}
 					onclick={() => (show_highlight = !show_highlight)}
 				>
 					highlight renderer
