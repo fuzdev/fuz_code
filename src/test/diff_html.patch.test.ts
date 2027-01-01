@@ -1,7 +1,15 @@
 import { describe, test, assert } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { diff_hunks, diff_lines, type DiffHunk, type DiffLine } from '@fuzdev/fuz_util/diff.ts';
+import {
+	diff_hunks,
+	diff_hunks_parse,
+	diff_lines,
+	diff_lines_from_edits,
+	type DiffEdit,
+	type DiffHunk,
+	type DiffLine
+} from '@fuzdev/fuz_util/diff.ts';
 
 import {
 	create_diff_model,
@@ -556,69 +564,12 @@ describe('create_diff_patch_source', () => {
  */
 const PATCH_FIXTURES = 'src/test/fixtures/patch';
 
-/**
- * Reads one file's hunks from `git diff` output — the subset of fuz_util's
- * patch parser these fixtures need, kept here so the tests don't depend on
- * it.
- */
-const read_patch = (text: string): Array<DiffHunk> => {
-	const hunks: Array<DiffHunk> = [];
-	let hunk: DiffHunk | null = null;
-	let a_next = 0;
-	let b_next = 0;
-	for (const row of text.split('\n')) {
-		const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
-		if (header) {
-			const [a_start, a_count, b_start, b_count] = [1, 2, 3, 4].map((i) =>
-				header[i] === undefined ? 1 : Number(header[i])
-			) as [number, number, number, number];
-			hunk = { a_start, a_count, b_start, b_count, lines: [] };
-			hunks.push(hunk);
-			a_next = a_count > 0 ? a_start : a_start + 1;
-			b_next = b_count > 0 ? b_start : b_start + 1;
-		} else if (hunk && row !== '') {
-			const text = row.slice(1);
-			if (row[0] === ' ') {
-				hunk.lines.push({ type: 'same', text, a_line: a_next++, b_line: b_next++ });
-			} else if (row[0] === '-') {
-				hunk.lines.push({ type: 'remove', text, a_line: a_next++, b_line: null });
-			} else if (row[0] === '+') {
-				hunk.lines.push({ type: 'add', text, a_line: null, b_line: b_next++ });
-			} else if (row[0] === '\\') {
-				hunk.lines[hunk.lines.length - 1]!.no_newline = true;
-			}
-		}
-	}
-	return hunks;
+const unwrap = <T>(result: { ok: true; value: T } | { ok: false; message: string }): T => {
+	if (!result.ok) throw Error(result.message);
+	return result.value;
 };
 
-/**
- * The whole diff of `a` and `b` that the edits of a `-U0` patch make: its
- * hunks with the unchanged lines between them.
- */
-const fill_lines = (a: string, b: string, edits: Array<DiffHunk>): Array<DiffLine> => {
-	const a_lines = source_lines(a);
-	const b_lines = source_lines(b);
-	const lines: Array<DiffLine> = [];
-	let a_next = 1;
-	let b_next = 1;
-	const same_until = (a_end: number): void => {
-		while (a_next < a_end) {
-			lines.push({ type: 'same', text: b_lines[b_next - 1]!, a_line: a_next++, b_line: b_next++ });
-		}
-	};
-	for (const hunk of edits) {
-		same_until(hunk.a_count > 0 ? hunk.a_start : hunk.a_start + 1);
-		lines.push(...hunk.lines);
-		a_next += hunk.a_count;
-		b_next += hunk.b_count;
-	}
-	same_until(a_lines.length + 1);
-	// a final unchanged line both texts end without a newline
-	const last = lines[lines.length - 1];
-	if (last?.type === 'same' && !a.endsWith('\n') && a !== '') last.no_newline = true;
-	return lines;
-};
+const read_patch = (text: string): Array<DiffHunk> => unwrap(diff_hunks_parse(text));
 
 describe('real git patches', () => {
 	for (const name of readdirSync(PATCH_FIXTURES)) {
@@ -628,7 +579,10 @@ describe('real git patches', () => {
 		const ext = a_file.slice(2);
 		const a = readFileSync(join(dir, a_file), 'utf8');
 		const b = readFileSync(join(dir, `b.${ext}`), 'utf8');
-		const lines = fill_lines(a, b, read_patch(readFileSync(join(dir, 'U0.diff'), 'utf8')));
+		const edits = read_patch(readFileSync(join(dir, 'U0.diff'), 'utf8')).map(
+			({ a_start, a_count, b_start, b_count }): DiffEdit => [a_start, a_count, b_start, b_count]
+		);
+		const lines = unwrap(diff_lines_from_edits(a, b, edits));
 		const model = create_diff_model(
 			create_diff_side(a, { lang: ext }),
 			create_diff_side(b, { lang: ext }),

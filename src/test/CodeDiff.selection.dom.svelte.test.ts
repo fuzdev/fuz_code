@@ -117,6 +117,29 @@ describe('CodeDiff selection in the split view', () => {
 		}
 	});
 
+	test('the theme makes count rows unselectable, and not the rows of a details', () => {
+		const style = document.createElement('style');
+		style.textContent = readFileSync('src/lib/theme_diff.css', 'utf8');
+		document.head.append(style);
+		try {
+			const same = 'same\n'.repeat(9);
+			for (const [elide, selector, value] of [
+				['omit', 'div.diff_skip', 'none'],
+				['expand', 'div.diff_skip', 'none'],
+				['details', 'summary', 'none'],
+				['details', 'details.diff_skip', 'auto']
+			] as const) {
+				const root = mount_diff({ a: same + A, b: same + B, lang: null, elide });
+				const element = root.querySelector(selector)!;
+				const actual = getComputedStyle(element).getPropertyValue('user-select') || 'auto';
+				assert.strictEqual(actual, value, `${elide} ${selector}`);
+				unmount_diff();
+			}
+		} finally {
+			style.remove();
+		}
+	});
+
 	test('a press on the other side unmarks and clears the selection', () => {
 		const root = mount_diff({ a: A, b: B, lang: null, split: true });
 		drag_from(text_in(root, 'a'));

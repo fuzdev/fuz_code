@@ -1,9 +1,10 @@
 import { describe, test, assert, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { diff_lines, type DiffLine } from '@fuzdev/fuz_util/diff.ts';
+import { diff_hunks, diff_lines, type DiffLine } from '@fuzdev/fuz_util/diff.ts';
 
 import {
 	create_diff_model,
+	create_diff_patch_source,
 	create_diff_side,
 	render_diff_model_split_html,
 	render_diff_model_unified_html,
@@ -24,8 +25,7 @@ import {
 	assert_balanced,
 	assert_split_diff_valid,
 	assert_unified_diff_valid,
-	parse_diff_rows,
-	walk_b_through
+	parse_diff_rows
 } from './html_test_helpers.ts';
 import { discover_diff_cases, get_diff_fixture_path } from './fixtures/helpers.ts';
 
@@ -568,50 +568,16 @@ describe('lazy pairing', () => {
 });
 
 describe('DiffRowSource', () => {
-	// a source holding only the rows of a full model's hunks, as a patch-only
-	// source would: no rows for the unchanged lines between hunks
+	// holds only the rows of the full model's hunks
 	const THIRTY = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
 	const create_hunks_source = (
 		b: string,
 		known_length: boolean
 	): { source: DiffRowSource; model: DiffModel } => {
 		const model = create_model(THIRTY, b, null);
-		const full = model.hunk_ranges(1);
-		const lines = full.flatMap((range) => model.lines.slice(range.start, range.end));
-		let at = 0;
-		const ranges = full.map((range) => {
-			const start = at;
-			at += range.end - range.start;
-			return { start, end: at };
+		const source = create_diff_patch_source(diff_hunks(model.lines, 1), {
+			b_line_count: known_length ? model.b.diff_line_count : null
 		});
-		// counted from the `a` numbers around the gap, as a patch's `@@` headers
-		// give them; after the last hunk only a known length can say
-		const source: DiffRowSource = {
-			lines,
-			width: model.width,
-			hunk_ranges: () => ranges,
-			elided_count: (start, end) => {
-				let before = 0;
-				for (let i = start - 1; i >= 0; i--) {
-					if (lines[i]!.a_line !== null) {
-						before = lines[i]!.a_line!;
-						break;
-					}
-				}
-				if (end === lines.length && !known_length) return null;
-				const after = end < lines.length ? lines[end]!.a_line! : model.a.diff_line_count + 1;
-				return Math.max(0, after - before - 1);
-			},
-			partner: () => -1,
-			fragment: (index, side) => {
-				const line = lines[index]!;
-				return (side === 'a' ? model.a : model.b).fragment(
-					(side === 'a' ? line.a_line : line.b_line)!
-				);
-			},
-			b_through: (index) => walk_b_through(lines, index),
-			prepare: () => {}
-		};
 		return { source, model };
 	};
 	const B30 = THIRTY.replace('line 3\n', 'line three\n').replace('line 25\n', 'line 25!\n');
@@ -655,8 +621,7 @@ describe('DiffRowSource', () => {
 	test('a full model renders the same rows as the hunks-only source where it holds them', () => {
 		const { source, model } = create_hunks_source(B30, true);
 		const [first] = model.hunk_ranges(1);
-		// the source pairs nothing, so compare without emphasis
-		const options = { context_lines: 1, intraline: false };
+		const options = { context_lines: 1 };
 		assert.strictEqual(
 			render_diff_unified_rows_html(source, 0, first!.end - first!.start, options),
 			render_diff_unified_rows_html(model, first!.start, first!.end, options)

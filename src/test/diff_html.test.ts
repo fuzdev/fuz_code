@@ -310,10 +310,11 @@ describe('render_diff_unified_html', () => {
 
 		test('pairs never cross', () => {
 			// each line is closest to the one that moved past it, and pairing
-			// both would cross, so the lines pair in order
+			// both would cross, so only one does
 			const a = 'first thing\nsecond thing\n';
 			const b = 'second thing!\nfirst thing!\n';
 			const html = render_diff_unified_html(a, b, { lang: 'ts' });
+			assert.strictEqual(marked_text(html), '!');
 			assert_unified_diff_valid(html, a, b);
 			assert_split_diff_valid(render_diff_split_html(a, b, { lang: 'ts' }), a, b);
 		});

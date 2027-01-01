@@ -640,14 +640,63 @@ const validate_diff_lines = (lines: Array<DiffLine>, a: DiffSide, b: DiffSide): 
  * lines between.
  */
 const MARKED_CLUSTER_GAP = 16;
-/**
- * Plain lines at most this many lines apart render in one pass. Above 1, a pass
- * would also render plain the emphasized lines between them, which the
- * emphasized pass has already rendered.
- */
-const PLAIN_GAP = 1;
 
 const line_number = (line: DiffLine, a: boolean): number => (a ? line.a_line! : line.b_line!);
+
+const check_row_index = (lines: ReadonlyArray<DiffLine>, index: number): DiffLine => {
+	const line = Number.isInteger(index) ? lines[index] : undefined;
+	if (line === undefined) {
+		throw RangeError(`Row ${index} is not in the diff's ${lines.length} rows`);
+	}
+	return line;
+};
+
+/**
+ * Returns the number that the line at `index` has on `side`, or throws as
+ * `DiffRowSource.fragment` does.
+ */
+const check_line_number = (
+	lines: ReadonlyArray<DiffLine>,
+	index: number,
+	side: 'a' | 'b'
+): number => {
+	const line = check_row_index(lines, index);
+	const number = side === 'a' ? line.a_line : line.b_line;
+	if (number === null) {
+		throw RangeError(`The diff line at index ${index} has no ${side} line`);
+	}
+	return number;
+};
+
+/**
+ * The `hunk_ranges` of rows `lines`, which are `blocks`: each a run that lacks no line,
+ * so no hunk reaches from one into the next. The results are kept in `cache`.
+ */
+const find_hunk_ranges = (
+	lines: ReadonlyArray<DiffLine>,
+	blocks: ReadonlyArray<DiffRowRange>,
+	context_lines: number,
+	cache: Map<number, ReadonlyArray<Readonly<DiffRowRange>>>
+): ReadonlyArray<Readonly<DiffRowRange>> => {
+	// `diff_hunks` windows by index arithmetic, which goes wrong on a negative,
+	// fractional, or `NaN` count
+	const count = context_lines >= 0 ? Math.floor(context_lines) : 0;
+	const cached = cache.get(count);
+	if (cached) return cached;
+	const ranges: Array<Readonly<DiffRowRange>> = [];
+	for (const block of blocks) {
+		let cursor = block.start;
+		// hunk lines are shared with `lines`, so identity finds each hunk
+		for (const hunk of diff_hunks(lines.slice(block.start, block.end), count)) {
+			const start = lines.indexOf(hunk.lines[0]!, cursor);
+			cursor = start + hunk.lines.length;
+			ranges.push(Object.freeze({ start, end: cursor }));
+		}
+	}
+	const frozen = Object.freeze(ranges);
+	cache.set(count, frozen);
+	return frozen;
+};
 
 class DiffModelState implements DiffModel {
 	readonly a: DiffSide;
@@ -681,46 +730,18 @@ class DiffModelState implements DiffModel {
 	}
 
 	hunk_ranges(context_lines = 3): ReadonlyArray<Readonly<DiffRowRange>> {
-		// `diff_hunks` windows by index arithmetic, which goes wrong on a negative,
-		// fractional, or `NaN` count
-		const count = context_lines >= 0 ? Math.floor(context_lines) : 0;
-		const cached = this.#hunk_ranges.get(count);
-		if (cached) return cached;
 		const { lines } = this;
-		const ranges: Array<Readonly<DiffRowRange>> = [];
-		let cursor = 0;
-		// hunk lines are shared with `lines`, so identity finds each hunk
-		for (const hunk of diff_hunks(lines, count)) {
-			const start = lines.indexOf(hunk.lines[0]!, cursor);
-			cursor = start + hunk.lines.length;
-			ranges.push(Object.freeze({ start, end: cursor }));
-		}
-		const frozen = Object.freeze(ranges);
-		this.#hunk_ranges.set(count, frozen);
-		return frozen;
+		return find_hunk_ranges(
+			lines,
+			[{ start: 0, end: lines.length }],
+			context_lines,
+			this.#hunk_ranges
+		);
 	}
 
 	elided_count(start: number, end: number): number {
-		const { lines } = this;
-		// the `a` lines just before the gap and just after it; the model
-		// holds every `a` line, so the gap holds exactly what lies between
-		let before = 0;
-		for (let i = start - 1; i >= 0; i--) {
-			const a_line = lines[i]!.a_line;
-			if (a_line !== null) {
-				before = a_line;
-				break;
-			}
-		}
-		let after = this.a.diff_line_count + 1;
-		for (let i = end; i < lines.length; i++) {
-			const a_line = lines[i]!.a_line;
-			if (a_line !== null) {
-				after = a_line;
-				break;
-			}
-		}
-		return Math.max(0, after - before - 1);
+		// every line has a row, so the region stands for its own
+		return Math.max(0, end - start);
 	}
 
 	b_through(index: number): number {
@@ -733,82 +754,71 @@ class DiffModelState implements DiffModel {
 		return 0;
 	}
 
-	#check_index(index: number): DiffLine {
-		const line = Number.isInteger(index) ? this.lines[index] : undefined;
-		if (line === undefined) {
-			throw RangeError(`Row ${index} is not in the diff's ${this.lines.length} rows`);
-		}
-		return line;
-	}
-
 	partner(index: number): number {
-		this.#check_index(index);
+		check_row_index(this.lines, index);
 		this.#pair(index);
 		return this.#partners[index]!;
 	}
 
 	fragment(index: number, side: 'a' | 'b', intraline = false): string {
-		const line = this.#check_index(index);
-		const number = side === 'a' ? line.a_line : line.b_line;
-		if (number === null) {
-			throw RangeError(`The diff line at index ${index} has no ${side} line`);
-		}
-		const diff_side = side === 'a' ? this.a : this.b;
-		if (intraline && line.type !== 'same') {
+		const number = check_line_number(this.lines, index, side);
+		const { type } = this.lines[index]!;
+		if (intraline && type !== 'same') {
 			this.#pair(index);
 			if (this.#marks.has(index)) {
-				let marked = this.#marked_fragments.get(index);
-				if (marked === undefined) {
-					this.#render_marked(index);
-					marked = this.#marked_fragments.get(index)!;
+				if (!this.#marked_fragments.has(index)) {
+					const [removes_start, , end] = this.#change_bounds(index);
+					this.#prepare_marked(removes_start, end, type);
 				}
-				return marked;
+				return this.#marked_fragments.get(index)!;
 			}
 		}
-		return diff_side.fragment(number);
+		return (side === 'a' ? this.a : this.b).fragment(number);
 	}
 
 	prepare(start: number, end: number, options: DiffPrepareOptions = {}): void {
 		const { split = false, intraline = false } = options;
-		const { lines } = this;
 		const from = Math.max(0, start);
-		const to = Math.min(end, lines.length);
+		const to = Math.min(end, this.lines.length);
 		if (intraline) {
 			this.#prepare_marked(from, to, 'remove');
 			this.#prepare_marked(from, to, 'add');
 		}
-		// plain fragments only for the lines drawn without emphasis
-		const marked = this.#marked_fragments;
-		let a_first = 0;
-		let a_last = 0;
-		let b_first = 0;
-		let b_last = 0;
+		this.#prepare_plain(from, to, 'a', split, intraline);
+		this.#prepare_plain(from, to, 'b', split, intraline);
+	}
+
+	/**
+	 * Renders the plain fragments that drawing rows `[from, to)` reads on `side`, one
+	 * pass per run of contiguous lines.
+	 */
+	#prepare_plain(
+		from: number,
+		to: number,
+		side: 'a' | 'b',
+		split: boolean,
+		intraline: boolean
+	): void {
+		const { lines } = this;
+		const is_a = side === 'a';
+		const diff_side = is_a ? this.a : this.b;
+		let first = 0;
+		let last = 0;
 		for (let i = from; i < to; i++) {
 			const line = lines[i]!;
-			const emphasized = intraline && marked.has(i);
-			if (emphasized) continue;
+			const number = is_a ? line.a_line : line.b_line;
 			// the unified view draws removed lines from `a`, the rest from `b`
-			const a_line = line.a_line;
-			if (a_line !== null && (split || line.type === 'remove')) {
-				if (a_first !== 0 && a_line - a_last > PLAIN_GAP) {
-					this.a.prepare_fragments(a_first, a_last);
-					a_first = 0;
-				}
-				if (a_first === 0) a_first = a_line;
-				a_last = a_line;
+			if (number === null || (is_a && !split && line.type !== 'remove')) continue;
+			if (intraline && this.#marked_fragments.has(i)) continue;
+			if (last === 0) {
+				first = number;
+			} else if (number !== last + 1) {
+				diff_side.prepare_fragments(first, last);
+				first = number;
 			}
-			const b_line = line.b_line;
-			if (b_line !== null) {
-				if (b_first !== 0 && b_line - b_last > PLAIN_GAP) {
-					this.b.prepare_fragments(b_first, b_last);
-					b_first = 0;
-				}
-				if (b_first === 0) b_first = b_line;
-				b_last = b_line;
-			}
+			last = number;
 		}
-		if (a_first !== 0) this.a.prepare_fragments(a_first, a_last);
-		if (b_first !== 0) this.b.prepare_fragments(b_first, b_last);
+		if (last !== 0) diff_side.prepare_fragments(first, last);
 	}
 
 	/**
@@ -872,32 +882,6 @@ class DiffModelState implements DiffModel {
 		let end = adds_start;
 		while (end < lines.length && lines[end]!.type === 'add') end++;
 		return [removes_start, adds_start, end];
-	}
-
-	/**
-	 * Renders the emphasized lines of the side of the change holding the line
-	 * at `index` in one pass — a side's lines in a change are consecutive.
-	 */
-	#render_marked(index: number): void {
-		const { lines } = this;
-		const [removes_start, adds_start, end] = this.#change_bounds(index);
-		const is_a = lines[index]!.type === 'remove';
-		const from = is_a ? removes_start : adds_start;
-		const to = is_a ? adds_start : end;
-		const marks: Array<SyntaxHtmlMark> = [];
-		for (let i = from; i < to; i++) {
-			const line_marks = this.#marks.get(i);
-			if (line_marks) for (const mark of line_marks) marks.push(mark);
-		}
-		const first = is_a ? lines[from]!.a_line! : lines[from]!.b_line!;
-		const fragments = (is_a ? this.a : this.b).render_fragments(
-			first,
-			first + (to - from) - 1,
-			marks
-		);
-		for (let i = from; i < to; i++) {
-			if (this.#marks.has(i)) this.#marked_fragments.set(i, fragments[i - from]!);
-		}
 	}
 
 	/** Pairs the change holding the line at `index`, once. */
@@ -1282,25 +1266,7 @@ class DiffPatchSourceState implements DiffPatchSource {
 	}
 
 	hunk_ranges(context_lines = 3): ReadonlyArray<Readonly<DiffRowRange>> {
-		const count = context_lines >= 0 ? Math.floor(context_lines) : 0;
-		const cached = this.#hunk_ranges.get(count);
-		if (cached) return cached;
-		const ranges: Array<Readonly<DiffRowRange>> = [];
-		for (const block of this.#blocks) {
-			// windowed within the block, since the lines either side of it are
-			// missing; hunk lines are shared with `block_lines`, so identity
-			// finds each hunk
-			const block_lines = this.lines.slice(block.start, block.end);
-			let cursor = 0;
-			for (const hunk of diff_hunks(block_lines, count)) {
-				const start = block_lines.indexOf(hunk.lines[0]!, cursor);
-				cursor = start + hunk.lines.length;
-				ranges.push(Object.freeze({ start: block.start + start, end: block.start + cursor }));
-			}
-		}
-		const frozen = Object.freeze(ranges);
-		this.#hunk_ranges.set(count, frozen);
-		return frozen;
+		return find_hunk_ranges(this.lines, this.#blocks, context_lines, this.#hunk_ranges);
 	}
 
 	elided_count(start: number, end: number): number | null {
@@ -1320,26 +1286,15 @@ class DiffPatchSourceState implements DiffPatchSource {
 		return index < 0 ? 0 : (this.#b_through[Math.min(index, this.lines.length - 1)] ?? 0);
 	}
 
-	#check_index(index: number): DiffLine {
-		const line = Number.isInteger(index) ? this.lines[index] : undefined;
-		if (line === undefined) {
-			throw RangeError(`Row ${index} is not in the diff's ${this.lines.length} rows`);
-		}
-		return line;
-	}
-
 	partner(index: number): number {
-		this.#check_index(index);
+		check_row_index(this.lines, index);
 		const block = this.#blocks[this.#find_block(index)]!;
 		const partner = this.#block_model(block).partner(index - block.start);
 		return partner === -1 ? -1 : block.start + partner;
 	}
 
 	fragment(index: number, side: 'a' | 'b', intraline = false): string {
-		const line = this.#check_index(index);
-		if ((side === 'a' ? line.a_line : line.b_line) === null) {
-			throw RangeError(`The diff line at index ${index} has no ${side} line`);
-		}
+		check_line_number(this.lines, index, side);
 		const block = this.#blocks[this.#find_block(index)]!;
 		return this.#block_model(block).fragment(index - block.start, side, intraline);
 	}
@@ -2127,6 +2082,9 @@ export const render_diff_segments = (
 	const push_count = (at: number, count: number | null): void => {
 		push('elided', at, at, (out) => out.push(render_count_row(count)));
 	};
+	const push_hidden = (start: number, end: number): void => {
+		push('elided', start, end, (out) => out.push(render_expand_row(model.lines, start, end, step)));
+	};
 
 	const ranges = elide === 'expand' && expanded ? normalize_diff_expanded(expanded) : [];
 	let j = 0;
@@ -2137,34 +2095,18 @@ export const render_diff_segments = (
 		for (let k = j; k < ranges.length && ranges[k]!.start <= run.b_end; k++) {
 			const revealed_start = start + Math.max(ranges[k]!.start, run.b_start) - run.b_start;
 			const revealed_end = start + Math.min(ranges[k]!.end, run.b_end) - run.b_start + 1;
-			if (pos < revealed_start) {
-				const hidden_start = pos;
-				push('elided', hidden_start, revealed_start, (out) =>
-					out.push(render_expand_row(model.lines, hidden_start, revealed_start, step))
-				);
-			}
+			if (pos < revealed_start) push_hidden(pos, revealed_start);
 			push_revealed(revealed_start, revealed_end);
 			pos = revealed_end;
 		}
-		if (pos < end) {
-			const hidden_start = pos;
-			push('elided', hidden_start, end, (out) =>
-				out.push(render_expand_row(model.lines, hidden_start, end, step))
-			);
-		}
+		if (pos < end) push_hidden(pos, end);
 	};
 	const render_gap = (gap: DiffGap): void => {
 		if (elide === 'omit' || gap.start === gap.end) {
 			push_count(gap.start, gap.count);
 			return;
 		}
-		const { pieces } = gap;
-		// a full model's region is one run, counted as the source counts it
-		if (elide === 'details' && pieces.length === 1) {
-			push_details(gap.start, gap.end, gap.count);
-			return;
-		}
-		for (const piece of pieces) {
+		for (const piece of gap.pieces) {
 			if (piece.start === piece.end) push_count(piece.start, piece.count);
 			else if (elide === 'none') push_rows(piece.start, piece.end);
 			else if (elide === 'details') push_details(piece.start, piece.end, piece.count);

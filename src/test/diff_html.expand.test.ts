@@ -1,9 +1,11 @@
 import { describe, test, assert } from 'vitest';
+import { diff_hunks, diff_lines, type DiffHunk } from '@fuzdev/fuz_util/diff.ts';
 
 import {
 	DIFF_EXPAND_STEP,
 	clamp_diff_expanded,
 	create_diff_model,
+	create_diff_patch_source,
 	create_diff_side,
 	diff_expand_line_range,
 	diff_expand_range,
@@ -19,8 +21,7 @@ import {
 import {
 	assert_balanced,
 	assert_split_diff_valid,
-	assert_unified_diff_valid,
-	walk_b_through
+	assert_unified_diff_valid
 } from './html_test_helpers.ts';
 import { discover_diff_cases } from './fixtures/helpers.ts';
 
@@ -318,7 +319,7 @@ describe('render_diff_segments', () => {
 	});
 
 	test('a source holding only hunks renders count rows with no controls', () => {
-		const { source } = create_hunks_source(true);
+		const source = create_hunks_source(true);
 		const html = render_diff_model_unified_html(source, {
 			elide: 'expand',
 			expanded: [{ start: 1, end: 99 }]
@@ -329,31 +330,13 @@ describe('render_diff_segments', () => {
 });
 
 /**
- * A source holding only the hunks of `SIXTY` → `SIXTY_B` at context 3, as a
- * patch gives them; without `known_length` the trailing region's count is
- * unknown.
+ * A source holding only the hunks of `SIXTY` → `SIXTY_B` at context 3; without
+ * `known_length` the trailing region's count is unknown.
  */
-const create_hunks_source = (known_length: boolean): { source: DiffRowSource } => {
-	const model = create_model(SIXTY, SIXTY_B);
-	const [hunk] = model.hunk_ranges(3);
-	const lines = model.lines.slice(hunk!.start, hunk!.end);
-	const source: DiffRowSource = {
-		lines,
-		width: model.width,
-		hunk_ranges: () => [{ start: 0, end: lines.length }],
-		elided_count: (start) => (start === 0 ? 26 : known_length ? 27 : null),
-		partner: () => -1,
-		fragment: (index, side) => {
-			const line = lines[index]!;
-			return (side === 'a' ? model.a : model.b).fragment(
-				(side === 'a' ? line.a_line : line.b_line)!
-			);
-		},
-		b_through: (index) => walk_b_through(lines, index),
-		prepare: () => {}
-	};
-	return { source };
-};
+const create_hunks_source = (known_length: boolean): DiffRowSource =>
+	create_diff_patch_source(diff_hunks(diff_lines(SIXTY, SIXTY_B), 3), {
+		b_line_count: known_length ? 60 : null
+	});
 
 describe('normalize_diff_expanded', () => {
 	test('sorts, merges overlapping and adjacent ranges, and drops empty ones', () => {
@@ -426,7 +409,7 @@ describe('clamp_diff_expanded', () => {
 
 	test('keeps regions a hunks-only source counts but lacks the rows of', () => {
 		assert.deepEqual(
-			clamp_diff_expanded(create_hunks_source(true).source, [
+			clamp_diff_expanded(create_hunks_source(true), [
 				{ start: 1, end: 3 },
 				{ start: 30, end: 99 }
 			]),
@@ -436,10 +419,9 @@ describe('clamp_diff_expanded', () => {
 			]
 		);
 		// past the last hunk with an unknown count, every line is kept
-		assert.deepEqual(
-			clamp_diff_expanded(create_hunks_source(false).source, [{ start: 30, end: 99 }]),
-			[{ start: 34, end: 99 }]
-		);
+		assert.deepEqual(clamp_diff_expanded(create_hunks_source(false), [{ start: 30, end: 99 }]), [
+			{ start: 34, end: 99 }
+		]);
 	});
 });
 
@@ -487,7 +469,7 @@ describe('diff_expand_line_range', () => {
 		assert.isNull(diff_expand_line_range(model, 'b', 2));
 		assert.isNull(diff_expand_line_range(model, 'b', 99));
 		assert.isNull(diff_expand_line_range(model, 'a', 0));
-		assert.isNull(diff_expand_line_range(create_hunks_source(true).source, 'b', 5));
+		assert.isNull(diff_expand_line_range(create_hunks_source(true), 'b', 5));
 	});
 });
 
@@ -524,42 +506,15 @@ const range = (start: number, end: number): Array<number> =>
  * lines.
  */
 const create_partial_source = (): DiffRowSource => {
-	const model = create_model(SIXTY, SIXTY_B);
-	const keep = model.lines
-		.map((_, i) => i)
-		.filter((i) => {
-			const b = model.lines[i]!.b_line;
-			return b === null || b < 10 || b > 20;
-		});
-	const index_of = new Map(keep.map((original, i) => [original, i]));
-	const lines = keep.map((i) => model.lines[i]!);
-	return {
-		lines,
-		width: model.width,
-		hunk_ranges: (context_lines) =>
-			model.hunk_ranges(context_lines).map((hunk) => ({
-				start: index_of.get(hunk.start)!,
-				end: index_of.get(hunk.end - 1)! + 1
-			})),
-		elided_count: (start, end) => {
-			let before = 0;
-			for (let i = start - 1; i >= 0; i--) {
-				if (lines[i]!.b_line !== null) {
-					before = lines[i]!.b_line!;
-					break;
-				}
-			}
-			const after = end < lines.length ? lines[end]!.b_line! : 61;
-			return after - before - 1;
-		},
-		partner: (i) => {
-			const partner = model.partner(keep[i]!);
-			return partner === -1 ? -1 : index_of.get(partner)!;
-		},
-		fragment: (i, side, intraline) => model.fragment(keep[i]!, side, intraline),
-		b_through: (index) => walk_b_through(lines, index),
-		prepare: () => {}
-	};
+	const { lines } = create_model(SIXTY, SIXTY_B);
+	const hunk = (start: number, end: number): DiffHunk => ({
+		a_start: lines[start]!.a_line!,
+		a_count: lines.slice(start, end).filter((line) => line.a_line !== null).length,
+		b_start: lines[start]!.b_line!,
+		b_count: lines.slice(start, end).filter((line) => line.b_line !== null).length,
+		lines: lines.slice(start, end)
+	});
+	return create_diff_patch_source([hunk(0, 9), hunk(20, lines.length)], { b_line_count: 60 });
 };
 
 describe('a source lacking some lines of a region with rows', () => {

@@ -155,20 +155,23 @@ ins.diff_cell {
 	padding-inline: var(--space_xs);
 }
 
-.diff_skip summary {
+/* a count row is chrome, so a selection across the diff copies none of it. In a
+   `<details>` that is only the summary, since the rows are in it too */
+div.diff_skip,
+.diff_skip > summary {
 	-webkit-user-select: none;
 	user-select: none;
+}
+
+.diff_skip > summary {
 	cursor: pointer;
 }
 
-/* an `elide: 'expand'` count row: its controls, then the count. It's chrome,
-   so a selection across the diff copies none of it */
+/* an `elide: 'expand'` count row: its controls, then the count */
 .diff_expand {
 	display: flex;
 	align-items: center;
 	gap: var(--space_xs2);
-	-webkit-user-select: none;
-	user-select: none;
 	background-color: var(--diff_expand_bg);
 }
 
