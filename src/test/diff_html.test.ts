@@ -239,6 +239,7 @@ describe('render_diff_unified_html', () => {
 		const html = render_diff_unified_html('a\nx', 'b\nx', { lang: null });
 		const rows = parse_diff_rows(html);
 		assert.deepEqual(rows.at(-1), {
+			side: null,
 			type: 'same',
 			tag: 'span',
 			gutter: '2 2',
@@ -531,8 +532,10 @@ describe('render_diff_split_html', () => {
 	test('pairs a modification as del cell then ins cell', () => {
 		const html = render_diff_split_html(A, B, { lang: 'ts' });
 		assert_balanced(html);
-		const del_at = html.indexOf('<del class="diff_cell diff_remove" data-a="2" data-hunk="0">');
-		const ins_at = html.indexOf('<ins class="diff_cell diff_add" data-b="2" data-hunk="0">');
+		const del_at = html.indexOf(
+			'<del class="diff_cell diff_a diff_remove" data-a="2" data-hunk="0">'
+		);
+		const ins_at = html.indexOf('<ins class="diff_cell diff_b diff_add" data-b="2" data-hunk="0">');
 		assert.isAbove(del_at, -1);
 		assert.isAbove(ins_at, del_at);
 	});
@@ -540,14 +543,21 @@ describe('render_diff_split_html', () => {
 	test('context renders as two same cells per row', () => {
 		const html = render_diff_split_html('a\nb\n', 'a\nx\n', { lang: null, intraline: false });
 		// the context row 'a' appears once per side
-		assert.lengthOf(html.split('<span class="diff_cell diff_same" data-a="1" data-b="1"'), 3);
+		assert.lengthOf(
+			html.split('<span class="diff_cell diff_a diff_same" data-a="1" data-b="1"'),
+			2
+		);
+		assert.lengthOf(
+			html.split('<span class="diff_cell diff_b diff_same" data-a="1" data-b="1"'),
+			2
+		);
 	});
 
 	test('pure addition pads the a side with a spacer cell', () => {
 		const html = render_diff_split_html('a\nb\n', 'a\nx\nb\n', { lang: null });
 		assert.include(
 			html,
-			'<span class="diff_cell diff_spacer" data-hunk="0"></span><ins class="diff_cell diff_add" data-b="2" data-hunk="0">'
+			'<span class="diff_cell diff_a diff_spacer" data-hunk="0"></span><ins class="diff_cell diff_b diff_add" data-b="2" data-hunk="0">'
 		);
 	});
 
@@ -557,7 +567,7 @@ describe('render_diff_split_html', () => {
 			intraline: false
 		});
 		// 2 removes vs 1 add: row 1 = del+ins, row 2 = del+spacer
-		assert.include(html, '</del><span class="diff_cell diff_spacer" data-hunk="0"></span>');
+		assert.include(html, '</del><span class="diff_cell diff_b diff_spacer" data-hunk="0"></span>');
 	});
 
 	test('gutter cells carry one number per side', () => {
@@ -596,7 +606,7 @@ describe('render_diff_split_html', () => {
 
 	test('pure removal pads the b side with a spacer cell', () => {
 		const html = render_diff_split_html('a\nx\nb\n', 'a\nb\n', { lang: null });
-		assert.include(html, '</del><span class="diff_cell diff_spacer" data-hunk="0"></span>');
+		assert.include(html, '</del><span class="diff_cell diff_b diff_spacer" data-hunk="0"></span>');
 		assert_split_diff_valid(html, 'a\nx\nb\n', 'a\nb\n');
 	});
 
@@ -708,8 +718,8 @@ describe('render_diff_split_html', () => {
 		});
 		assert.include(
 			html,
-			'<span class="diff_cell diff_same" data-a="2" data-b="2" data-hunk="0"><span class="diff_text"><span class="token_comment">foo</span></span></span>' +
-				'<span class="diff_cell diff_same" data-a="2" data-b="2" data-hunk="0"><span class="diff_text">foo</span></span>'
+			'<span class="diff_cell diff_a diff_same" data-a="2" data-b="2" data-hunk="0"><span class="diff_text"><span class="token_comment">foo</span></span></span>' +
+				'<span class="diff_cell diff_b diff_same" data-a="2" data-b="2" data-hunk="0"><span class="diff_text">foo</span></span>'
 		);
 	});
 

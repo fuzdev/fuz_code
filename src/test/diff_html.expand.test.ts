@@ -204,7 +204,7 @@ describe("elide: 'expand'", () => {
 		);
 		assert.include(
 			html,
-			'</div><span class="diff_cell diff_same" data-a="25" data-b="25">' +
+			'</div><span class="diff_cell diff_a diff_same" data-a="25" data-b="25">' +
 				'<span class="diff_gutter" aria-hidden="true">25</span>'
 		);
 		assert.include(

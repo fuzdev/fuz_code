@@ -1,4 +1,7 @@
 <script lang="ts" module>
+	import type { Attachment } from 'svelte/attachments';
+	import { on } from 'svelte/events';
+
 	/**
 	 * Where the first diff row in view sat before a new source re-rendered
 	 * the rows, so the same line can go back there. The row is known by its `b`
@@ -113,6 +116,95 @@
 			if (delta !== 0) find_scroll_container(root).scrollBy({ top: delta, behavior: 'instant' });
 			return;
 		}
+	};
+
+	/**
+	 * Keeps a selection made with the mouse in the column of the split view it
+	 * starts in, since it would otherwise take in both: the cells alternate sides
+	 * in the document. Once the mouse takes a selection out of its first cell, the root's
+	 * `data-select-side` names its side, and `theme_diff.css` makes the other side
+	 * unselectable. A click sets nothing, since each change of the attribute
+	 * restyles every row.
+	 *
+	 * The copied text depends on the attribute too, so it stays until a selection
+	 * starts outside the cells, as select-all does, or on the other side. A press
+	 * alone doesn't remove it: one on a button leaves the selection as it was.
+	 */
+	const select_one_side: Attachment<HTMLElement> = (root) => {
+		/** The cell the last press started a selection in. */
+		let start: HTMLElement | null = null;
+		let off_leave: (() => void) | undefined;
+
+		const cell_of = (target: EventTarget | null): HTMLElement | null => {
+			const element = target instanceof Element ? target : (target as Node | null)?.parentElement;
+			const cell = element?.closest<HTMLElement>('.diff_cell');
+			return cell && root.contains(cell) ? cell : null;
+		};
+		const side_of = (cell: Element): 'a' | 'b' => (cell.classList.contains('diff_b') ? 'b' : 'a');
+		const mark = (side: 'a' | 'b'): void => {
+			root.dataset.selectSide = side;
+		};
+		const clear = (): void => {
+			start = null;
+			root.removeAttribute('data-select-side');
+		};
+
+		// captures, so content that stops the event can't leave its side unselectable
+		const off_pointerdown = on(
+			root,
+			'pointerdown',
+			(event) => {
+				// the context menu acts on the selection as it is, and Ctrl opens it on macOS
+				if (event.button !== 0 || event.ctrlKey) return;
+				const cell = cell_of(event.target);
+				if (!cell) return;
+				off_leave?.();
+				const side = side_of(cell);
+				const same_side = start !== null && side_of(start) === side;
+				if (event.pointerType !== 'mouse') {
+					// a touch may only scroll, and a long press selects nothing on an
+					// unselectable side
+					if (!same_side) clear();
+					return;
+				}
+				if (event.shiftKey) {
+					// extends the selection, which may have started on the other side
+					if (!same_side) {
+						clear();
+						return;
+					}
+					if (cell !== start) mark(side);
+				} else {
+					if (start && !same_side) {
+						// the old selection's range can hold this cell's text, and then the browser
+						// takes the press for a drag of the selected text
+						root.ownerDocument.getSelection()?.removeAllRanges();
+						clear();
+					}
+					start = cell;
+				}
+				// comes before the browser extends the selection to where the pointer went
+				off_leave = on(
+					cell,
+					'pointerleave',
+					(e) => {
+						if (e.buttons & 1) mark(side);
+					},
+					{ once: true }
+				);
+			},
+			{ capture: true }
+		);
+		const off_selectstart = on(root.ownerDocument, 'selectstart', (event) => {
+			if (!event.defaultPrevented && !cell_of(event.target)) clear();
+		});
+
+		return () => {
+			off_pointerdown();
+			off_selectstart();
+			off_leave?.();
+			clear();
+		};
 	};
 </script>
 
@@ -249,7 +341,10 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 			lang?: string | null;
 			/**
 			 * Whether to render the two versions side by side instead of as one
-			 * unified column.
+			 * unified column. A selection made with the mouse stays in the column it
+			 * starts in. One made by touch, extended from a click with the keyboard,
+			 * or started outside the rows, as by select-all, takes in both, and its
+			 * copied text has each unchanged line twice.
 			 *
 			 * @default false
 			 */
@@ -654,6 +749,7 @@ The exported `scroll_to_line` scrolls to a line, through `bind:this`.
 	class:wrap
 	class:nomargin
 	data-lang={given_source ? to_source_lang(given_source) : lang}
+	{@attach split && select_one_side}
 >
 	{#if children}
 		{@render children(html_content)}

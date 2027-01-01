@@ -107,6 +107,9 @@ streams HTML from it in one forward pass, wrapping spans in classes like
   at cuts outside a change, since a change lays out as a unit)
 - Copied text stays clean code: the gutters are unselectable, and the `+` and `-`
   markers are generated content in `theme_diff.css`, never in the HTML
+- A split selection stays in one column only by `CodeDiff`'s `select_one_side` and
+  the cells' `diff_a` and `diff_b` classes. Don't tell the sides apart in CSS with
+  `:nth-child(… of .diff_cell)`, which takes quadratic time in WebKit
 - With `elide: 'expand'`, the server render includes the expand buttons, inert
   until hydration, so the hydrated markup is the server's.
 

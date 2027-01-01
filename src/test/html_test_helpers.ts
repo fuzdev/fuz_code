@@ -90,6 +90,10 @@ export const marked_text = (html: string): string => {
  * the rendered HTML.
  */
 export interface ParsedDiffRow {
+	/**
+	 * The column of a split diff's cell, `null` for a unified row.
+	 */
+	side: 'a' | 'b' | null;
 	type: 'add' | 'remove' | 'same' | 'spacer';
 	/**
 	 * The row's tag name: `ins`, `del`, or `span`.
@@ -114,7 +118,7 @@ export interface ParsedDiffRow {
 }
 
 const ROW_OPEN =
-	/^<(ins|del|span) class="diff_(?:line|cell) diff_(add|remove|same|spacer)( diff_highlight)?"((?: data-(?:a|b|hunk)="\d+")*)>/;
+	/^<(ins|del|span) class="diff_(?:line|cell)(?: diff_(a|b))? diff_(add|remove|same|spacer)( diff_highlight)?"((?: data-(?:a|b|hunk)="\d+")*)>/;
 
 const parse_data_attr = (attrs: string, name: string): number | null => {
 	const match = new RegExp(` data-${name}="(\\d+)"`).exec(attrs);
@@ -139,15 +143,16 @@ export const parse_diff_rows = (html: string): Array<ParsedDiffRow> => {
 		if (!open) continue; // the elision markup before the first row
 		const gutter = GUTTER.exec(chunk);
 		rows.push({
-			type: open[2] as ParsedDiffRow['type'],
+			side: (open[2] as ParsedDiffRow['side']) ?? null,
+			type: open[3] as ParsedDiffRow['type'],
 			tag: open[1]!,
 			gutter: gutter ? gutter[1]! : null,
 			text: strip_tags(gutter ? chunk.replace(gutter[0], '') : chunk),
 			no_newline: chunk.includes('<span class="diff_no_newline"></span>'),
-			highlighted: open[3] !== undefined,
-			data_a: parse_data_attr(open[4]!, 'a'),
-			data_b: parse_data_attr(open[4]!, 'b'),
-			data_hunk: parse_data_attr(open[4]!, 'hunk')
+			highlighted: open[4] !== undefined,
+			data_a: parse_data_attr(open[5]!, 'a'),
+			data_b: parse_data_attr(open[5]!, 'b'),
+			data_hunk: parse_data_attr(open[5]!, 'hunk')
 		});
 	}
 	return rows;
@@ -248,6 +253,7 @@ export const assert_split_diff_valid = (html: string, a: string, b: string): voi
 	assert_marks_wrap_text(html);
 	const cells = parse_diff_rows(html);
 	assert.strictEqual(cells.length % 2, 0, 'cells come in a/b pairs');
+	for (const [i, cell] of cells.entries()) assert.strictEqual(cell.side, i % 2 === 0 ? 'a' : 'b');
 	const a_cells = cells.filter((_, i) => i % 2 === 0);
 	const b_cells = cells.filter((_, i) => i % 2 === 1);
 	for (let i = 0; i < a_cells.length; i++) {

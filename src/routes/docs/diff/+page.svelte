@@ -125,6 +125,12 @@ export const VERSION = 2;
 				shares a row in the split view. A diff of two static strings can be rendered at build time
 				by the preprocessor, described in <TomeLink slug="usage" />.
 			</p>
+			<p>
+				In the split view, a selection made with the mouse stays in the column it starts in, so
+				copied text is one version of the code. One made by touch, extended from a click with the
+				keyboard, or started outside the rows, as by select-all, takes in both columns, and so does
+				any selection in split HTML rendered without the component.
+			</p>
 
 			<Code
 				lang="svelte"

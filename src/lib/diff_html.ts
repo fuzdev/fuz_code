@@ -1614,8 +1614,8 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
 		if (index === -1) {
 			out.push(
 				hunk === -1
-					? '<span class="diff_cell diff_spacer"></span>'
-					: `<span class="diff_cell diff_spacer" data-hunk="${hunk}"></span>`
+					? `<span class="diff_cell diff_${side} diff_spacer"></span>`
+					: `<span class="diff_cell diff_${side} diff_spacer" data-hunk="${hunk}"></span>`
 			);
 			return;
 		}
@@ -1624,10 +1624,10 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
 		const close = type === 'same' ? '</span>' : side === 'a' ? '</del>' : '</ins>';
 		out.push(
 			type === 'same'
-				? '<span class="diff_cell diff_same'
+				? `<span class="diff_cell diff_${side} diff_same`
 				: side === 'a'
-					? '<del class="diff_cell diff_remove'
-					: '<ins class="diff_cell diff_add',
+					? '<del class="diff_cell diff_a diff_remove'
+					: '<ins class="diff_cell diff_b diff_add',
 			render_row_attrs(ctx, line, hunk),
 			'>'
 		);
@@ -1691,8 +1691,14 @@ const render_split_rows = (ctx: RowsContext, start: number, end: number, out: Ar
  * Renders rows `[start, end)` of a diff as side-by-side HTML, the split-view
  * sibling of `render_diff_unified_rows_html`, with the same options and
  * attributes. The output is a flat sequence of `diff_cell` elements for a
- * two-column grid: each visual row is an `a` cell, then a `b` cell. An unchanged
- * line's two cells both carry `data-a` and `data-b`.
+ * two-column grid: each visual row is an `a` cell, then a `b` cell, with the class
+ * `diff_a` or `diff_b`. An unchanged line's two cells both carry `data-a` and
+ * `data-b`.
+ *
+ * A selection down one column takes in both, so its copied text has each unchanged
+ * line twice. To keep it in one, `theme_diff.css` makes the other side unselectable
+ * while the `.code_diff` wrapper has `data-select-side="a"` or `"b"`, which
+ * `CodeDiff` sets for a selection made with the mouse.
  *
  * Within a change, paired lines sit side by side and the unpaired lines between
  * two pairs are top-aligned. A side with no line in a row gets an empty

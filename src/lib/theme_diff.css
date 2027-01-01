@@ -61,6 +61,14 @@ Each `user-select` comes with `-webkit-user-select`, the only one WebKit support
 	display: flex;
 }
 
+/* the cells alternate sides, so a selection down one column would take in the
+   other. `CodeDiff.svelte` sets `data-select-side` to the side a selection starts in */
+.code_diff[data-select-side='a'] .diff_b,
+.code_diff[data-select-side='b'] .diff_a {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
 /* restore code styling on the semantic add/remove rows */
 del.diff_line,
 ins.diff_line,
