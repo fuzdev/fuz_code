@@ -9,6 +9,7 @@ import {
 	token_type,
 	words_map,
 	WordIndex,
+	FRAMES_RETAIN_MAX,
 	Lexer,
 	type SyntaxLang
 } from './lexer.ts';
@@ -1375,8 +1376,8 @@ const run_bash = (mac: BashMachine): void => {
 		if (!run_bash_window(mac, frame)) continue; // a child was pushed — run it first
 		mac.sp -= 1;
 		// let go of the text for when the frame is pooled: a heredoc delimiter is a slice of it,
-		// which a long one keeps alive. Here and not over the pool after a call, since the pool
-		// keeps the deepest input's frames and every later call would walk them.
+		// which a long one keeps alive. Here and not over the pool after a call, since every
+		// later call would walk the frames that a deep input left there.
 		frame.hd_delim = '';
 		if (frame.pending.length > 0) frame.pending.length = 0; // queued at the end of the text
 		const ret = frame.ret;
@@ -1416,6 +1417,7 @@ const lex_bash = (l: Lexer): void => {
 	l.pos = l.end;
 	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
+	if (mac.stack.length > FRAMES_RETAIN_MAX) mac.stack.length = FRAMES_RETAIN_MAX;
 	bash_machines.push(mac);
 };
 

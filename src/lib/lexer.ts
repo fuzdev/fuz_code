@@ -451,6 +451,14 @@ export class Lexer {
 const SCRATCH_RETAIN_MAX = 1 << 18;
 
 /**
+ * The most frames a pooled machine of the ts or bash lexer keeps between calls. The rest,
+ * made for an outsized input, are left to GC.
+ *
+ * @internal
+ */
+export const FRAMES_RETAIN_MAX = 256;
+
+/**
  * The event buffer `lex_syntax` reuses when it has an int per char of the text,
  * because one made per call is off-heap memory that only a later GC frees. A lex
  * takes it for as long as it runs, so a re-entrant call (a custom lexer calling

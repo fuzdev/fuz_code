@@ -15,6 +15,7 @@ import {
 	trim_space_end,
 	words_map,
 	WordIndex,
+	FRAMES_RETAIN_MAX,
 	Lexer,
 	type SyntaxLang
 } from './lexer.ts';
@@ -2048,6 +2049,12 @@ const run_ts = (mac: TsMachine): void => {
 };
 
 /**
+ * The longest `TsMachine.levels` kept between calls. Brackets alone can fill it, with no
+ * frame for `FRAMES_RETAIN_MAX` to count.
+ */
+const LEVELS_RETAIN_MAX = 4096;
+
+/**
  * Machines kept between calls, frames and all, so each embedded region (a Svelte
  * expression, a Markdown fence) doesn't build one.
  */
@@ -2097,6 +2104,8 @@ const lex_ts_root = (l: Lexer, from: number, term: number, stop_word: string): n
 	}
 	// let go of the lexer and its text before pooling
 	mac.l = Lexer.shape_anchor;
+	if (mac.stack.length > FRAMES_RETAIN_MAX) mac.stack.length = FRAMES_RETAIN_MAX;
+	if (mac.levels.length > LEVELS_RETAIN_MAX) mac.levels = mac.levels.slice(0, LEVELS_RETAIN_MAX);
 	ts_machines.push(mac);
 	return close;
 };
