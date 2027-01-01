@@ -144,6 +144,7 @@ Experimental.
 		overflow-wrap: break-word;
 		overflow: hidden;
 		pointer-events: none;
+		-webkit-user-select: none;
 		user-select: none;
 	}
 

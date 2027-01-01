@@ -1,5 +1,5 @@
 import { describe, test, assert } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 
 /**
  * A theme's rules in order, each as the token names it styles and its declarations, with
@@ -23,5 +23,18 @@ describe('themes', () => {
 			rules_of('src/lib/theme_highlight.css', /^::highlight\((token_\w+)\)$/),
 			rules_of('src/lib/theme.css', /^\.(token_\w+)$/)
 		);
+	});
+
+	// WebKit supports only the prefixed property, and the published CSS isn't compiled
+	test('each user-select declaration has its prefixed twin', () => {
+		let count = 0;
+		for (const path of globSync('src/lib/**/*.{css,svelte}')) {
+			const css = readFileSync(path, 'utf8');
+			const plain = css.match(/(?<![-\w])user-select:/g) ?? [];
+			const paired = [...css.matchAll(/^\t*-webkit-user-select: (.+);\n\t*user-select: \1;$/gm)];
+			assert.strictEqual(paired.length, plain.length, path);
+			count += plain.length;
+		}
+		assert.isAbove(count, 0);
 	});
 });

@@ -8,6 +8,8 @@ retheme. Highlighted rows key off the accent intent, the color fuz_css gives
 selection and focus. Without fuz_css, theme_variables.css supplies the intent
 variables.
 
+Each `user-select` comes with `-webkit-user-select`, the only one WebKit supports.
+
 */
 
 .code_diff {
@@ -122,6 +124,7 @@ ins.diff_cell {
 
 .diff_gutter {
 	flex: none;
+	-webkit-user-select: none;
 	user-select: none;
 	white-space: pre;
 	padding-inline: var(--space_xs);
@@ -145,6 +148,7 @@ ins.diff_cell {
 }
 
 .diff_skip summary {
+	-webkit-user-select: none;
 	user-select: none;
 	cursor: pointer;
 }
@@ -155,6 +159,7 @@ ins.diff_cell {
 	display: flex;
 	align-items: center;
 	gap: var(--space_xs2);
+	-webkit-user-select: none;
 	user-select: none;
 	background-color: var(--diff_expand_bg);
 }
